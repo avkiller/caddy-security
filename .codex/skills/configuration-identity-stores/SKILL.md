@@ -1,6 +1,6 @@
 ---
 name: configuration-identity-stores
-description: "Configure local or LDAP identity stores, realms, databases, binds, TLS trust, searches, and group mappings. Delegates static account entries to configuration-users."
+description: "Configure local, LDAP, SQLite or Consul password identity stores, trusted SQLite administration, realms, databases, binds, TLS trust and group mappings. Delegates static local entries to configuration-users."
 ---
 
 # Configuration Identity Stores
@@ -17,8 +17,19 @@ For password verification, credential versions, management/profile mutations,
 reload invalidation, and Caddy qualification, read
 [local identity compatibility](references/local-identity.md).
 Check `github.com/greenpau/go-authcrunch/pkg/ids` when changing this skill:
-`ids.Config.Validate` admits only `local` and `ldap` stores and validates the
-authcrunch parameter names produced by the Caddyfile parser.
+`ids.IdentityStoreConfig.Validate` admits only `local` and `ldap` stores and
+validates the authcrunch parameter names produced by the Caddyfile parser.
+
+For SQLite password accounts and trusted offline administration, read
+[SQLite identities](references/sqlite-integration.md). The optional module uses
+root runtime injection and preserves its own kind, epoch and password-only
+capabilities. The separate SQLite API-key authenticator does not create portal
+password accounts.
+
+For `identity store consul NAME`, read
+[Consul companions](../configuration-state/references/consul-companions.md).
+It supplies shared password accounts through Caddy's configured Consul client.
+It retains an external kind and cannot replace a core local attachment target.
 
 ## Local Stores
 
@@ -117,6 +128,8 @@ Use these Caddyfile-to-authcrunch aliases deliberately:
   `LDAP_USER_SECRET` during provisioning.
 - `search_filter` is a legacy alias for `search_user_filter`; prefer
   `search_user_filter` for clarity when adding new examples.
+- `attach to local identity store <name>` sets `attachment.local_identity_store`
+  (LDAP only).
 - `trusted_authority <path>` appends to authcrunch `trusted_authorities`.
 - `icon` becomes `login_icon`.
 
@@ -173,6 +186,20 @@ Runtime LDAP authentication flow:
 Connections are closed after each operation; identification and password
 verification do not share a long-lived connection.
 
+Verified LDAP subjects also receive an attached local identity,
+using private memory when no explicit attachment is supplied. The native
+password-sandbox flow signs `amr: ["federated", "pwd"]`; the federation marker
+does not prove a separate local password or MFA factor. The LDAPS fallback-role
+E2E verifies this exact signed evidence and protected-resource access. Explicit
+LDAP attachment uses `attach to local identity store <name>` once in the LDAP
+block. The complete clause is validated by the shared attachment parser;
+duplicates, nested blocks and local-store declarations of `attach` fail.
+The exact name may resolve once from an environment or secrets reference in the
+private runtime Params snapshot. A nonempty reference resolving to empty fails;
+native empty attachments retain private memory. Read
+[attached identities and connection](references/connected-accounts.md) for target
+selection, durable UUIDs, local-factor policy and browser-only connection.
+
 This flow means a correct-looking Caddyfile can still fail because the search
 filter is too broad, group membership does not map to any role, LDAPS trust is
 missing, or service bind credentials are wrong.
@@ -184,6 +211,7 @@ Supported store-level options include:
 - `disabled`
 - `realm`, `path`, `search_base_dn`, `search_group_filter`,
   `search_user_filter`, `search_filter`, `username`, and `password`
+- `attach to local identity store <name>` (LDAP only)
 - `trusted_authority <path>`
 - `attributes { <local_name> <remote_name> }`
 - `servers { <ldap_url> [ignore_cert_errors] [posix_groups] }`
@@ -218,6 +246,11 @@ Use these examples:
 - `caddyfile_identity_test.go`.
 - `caddyfile_identity_store_test.go`.
 - `testdata/caddyfile_adapt/testcase_security_authentication_portal.Caddyfile`.
+
+`TestIdentityAttachment*`, `TestAppIdentityProviderAttachment*` and
+`testcase_identity_attachments` cover parser, target, snapshot and ownership
+boundaries. `TestCaddyConnectedProvidersE2E` covers explicit LDAP attachment,
+current local policy and connected identity through verified LDAPS/Caddy.
 
 The LDAP journey in `ldap_fallback_e2e_test.go`, invoked by
 `TestCaddyAuthenticationChallengesE2E`, checks verified LDAPS, fallback role

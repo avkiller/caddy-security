@@ -1,0 +1,9 @@
+{
+	security {
+		authentication portal myportal {
+			disable documents api
+			documents api store vault
+			documents api store vault
+		}
+	}
+}

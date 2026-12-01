@@ -14,8 +14,11 @@ The checked revision is therefore the same revision qualified by the reusable
 test workflow. Checkout retrieves full history for release notes and tag checks.
 
 The `validate` job calls `.github/workflows/build.yml`; GoReleaser requires its
-success. That gate runs `make ci-check` and uploads tested reports. The separate
-build run for a `main` push skips its test job when the head commit
+success. That gate requires `make ci-quality` and shared build preparation to
+pass before 44 complete Go shards run in parallel; a prerequisite failure skips
+the matrix and fails validation.
+The stable `Tests and coverage` check verifies execution and combines coverage.
+The separate build run for a `main` push skips validation when the head commit
 message starts with the release script's `ops: released v` prefix. The script
 atomically pushes `main` and the release tag, so release validation owns testing
 for that revision. The skip is limited to the branch push; the reusable gate
@@ -26,8 +29,8 @@ type before generating release notes or publishing. Test/build actions use
 immutable revisions, checkout does not persist credentials, and
 `contents: write` is confined to the publishing job.
 
-GoReleaser uses the pinned v6.3.0 action with tool version `v2.18.1` and
-`release --clean --timeout 60m`. These are this repository's selected tools. The
+The release workflow pins the GoReleaser action and tool and invokes
+`release --clean --timeout 60m`. Read that workflow for the authoritative pins. The
 configuration declares schema version 2. Keep action and tool upgrades explicit
 and qualify the config against the selected version.
 
@@ -58,11 +61,63 @@ GoReleaser's [archive documentation](https://goreleaser.com/customization/packag
 describes build selectors, file placement and Windows format overrides.
 
 Coverage is a separate diagnostic artifact. The reusable build workflow uploads
-the complete `.coverage/` bundle as `caddy-security_coverage_<artifact-id>`,
-including hidden files, with 14-day retention. Upload runs even after a failed
-quality gate; missing files fail the upload and test failures remain failures.
-Version/tag identity comes from `make artifact-id`. README Caddy download URLs
+individual `caddy-security_coverage_<artifact-id>_shard_<name>` bundles even after
+a failed test attempt. Its final gate downloads available evidence and uploads
+the diagnostic `.coverage/` tree as
+`caddy-security_combined_coverage_<artifact-id>`, including all shard directories.
+Successful validation uploads `.coverage/report/` separately as
+`caddy-security_coverage_<artifact-id>`: a standalone merged report with its
+HTML entry point, annotated coverage, JSON and JUnit directly at the archive
+root. Both include hidden files and retain evidence for 14 days. Missing files
+fail uploads and test failures remain failures; reruns replace matching artifact
+names. Version/tag identity comes from a shared `make artifact-id` invocation.
+Read the [parallel CI contract](../../testing-and-ci/references/parallel-ci.md)
+for completeness and failure handling. README Caddy download URLs
 are another distribution surface and are not the GoReleaser asset inventory.
+
+## Release-note Drafts
+
+Scope a draft to the previous caddy-security release and the intended target
+revision. Use the target tag when it exists; for unreleased work, identify the
+reviewed commit and disclose any included working-tree changes. Review the
+complete caddy-security commit range and diff, including compatibility changes
+that automated changelog filters may omit.
+
+Read `go.mod` at both endpoints with `git show <ref>:go.mod` and derive the
+go-authcrunch versions from those files. Review the upstream commit range and
+diff between those exact versions, including every intervening upstream release.
+Do not substitute the sibling's current HEAD, VERSION, or the latest published
+version. Resolve pseudo-versions to their commits; inspect replacements and
+state their effect rather than describing an unpublished replacement as a
+published dependency. If the dependency is unchanged, say so without importing
+unrelated upstream changes into the draft.
+
+Use read-only Git history or GitHub commit/compare pages as evidence. Read the
+relevant implementation and owning skills when a subject alone cannot establish
+behavior. Check that upstream features are exposed by the Caddy parser, app or
+HTTP integration before presenting them as usable Caddy capabilities. Keep
+inherited runtime fixes distinct from host integration and qualification-only
+changes. Preserve opt-in build requirements, migrations, state-sharing limits,
+and other material deployment boundaries; do not infer complete issue resolution
+or conformance from a feature's presence.
+
+Include comparison links for caddy-security and, when changed, go-authcrunch.
+Cite relevant individual commits from both repositories alongside the curated
+features and fixes, using `https://github.com/greenpau/<repo>/commit/<sha>`.
+Link relevant issues and pull requests beside the changes they motivated;
+verify their scope and label partial resolutions explicitly.
+An upstream version bump or an unreviewed list of commit subjects alone does not
+cover the dependency changes. If history is unavailable, report the gap rather
+than inventing or silently omitting upstream changes. Keep sibling repositories
+read-only; use the separate-copy procedure below if additional history is needed.
+
+Save a requested local draft under `tmp/releases/` unless the user selects a
+destination. For GitHub-ready Markdown, keep each prose paragraph and list item
+on one source line without a length limit; preserve blank lines, list structure
+and fenced code. Do not hard-wrap prose to repository code or commit-message
+line limits. Verify cited commits belong to the selected ranges and check links,
+version references and source claims. Drafting notes alone requires no Go tests,
+build, version bump, tag, commit, push or publication.
 
 ## go-authcrunch Release Notes
 
@@ -92,9 +147,9 @@ upstream fixture to avoid network-dependent changelog tests.
 
 ## Toolchain and Packaging Checks
 
-Inspect `go.mod` for the module minimum and both workflows for their Go
-selection. Both workflows select Go `1.26.8` with `GOTOOLCHAIN=local`, without
-raising this module's minimum. Record
+Inspect `go.mod` for the module minimum and the checked-in workflows for their
+Go selection and `GOTOOLCHAIN` setting. An explicit compiler pin must select a
+supported patched release; the module minimum does not establish that. Record
 the effective `go version` and inspect packaged executables with `go version -m`;
 the wrapper's Caddy version output is not
 enough to establish its toolchain or embedded dependency versions.
@@ -104,6 +159,9 @@ supported and patched using official Go release/security sources. A local Go
 upgrade does not update CI selection. Keep an explicit toolchain's `GOROOT`,
 `PATH`, and `GOTOOLCHAIN` consistent; do not change the module minimum merely to
 work around a mismatched local Go environment.
+Align build, release, CodeQL and optional conformance workflow pins and their
+compiler-specific cache keys. A newer interactive-shell compiler does not
+qualify artifacts built by an older CI pin.
 
 For packaging changes, use the workflow's pinned GoReleaser version, run its
 `check`, then `build --snapshot --clean` with an isolated ignored distribution

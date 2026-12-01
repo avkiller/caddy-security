@@ -280,23 +280,34 @@ func resolveConfigInstructions(ctx context.Context, repl *caddy.Replacer, secret
 				return nil, fmt.Errorf("%s: argument %d must not be empty", path, j)
 			}
 		}
-		entries = append(entries, cfgutil.EncodeArgs(args))
+		// The shared codec trims unquoted record-edge whitespace. Use the
+		// lossless fallback so a secret's trailing tab or Unicode space survives.
+		entries = append(entries, encodeOAuthDirective(args))
 	}
 	return entries, nil
 }
 
 // ResolveRuntimeAppConfig uses caddy.Replacer to replace strings in App config.
 func ResolveRuntimeAppConfig(ctx context.Context, repl *caddy.Replacer, secretManagers []SecretsManager, config *authcrunch.Config, log *zap.Logger) error {
-	return resolveRuntimeAppConfig(ctx, repl, secretManagers, config, nil, nil, nil, log)
+	return resolveRuntimeAppConfig(ctx, repl, secretManagers, config, nil, nil, nil, nil, log)
 }
 
-// resolveRuntimeAppConfig also consumes deferred Caddy OAuth and token refresh
-// statements. JSON-only AuthCrunch configurations retain typed replacement.
-func resolveRuntimeAppConfig(ctx context.Context, repl *caddy.Replacer, secretManagers []SecretsManager, config *authcrunch.Config, oauthDirectives, tokenRefreshDirectives, oauthAuthorizationDirectives map[string][]string, log *zap.Logger) error {
+// resolveRuntimeAppConfig also consumes deferred Caddy feature statements.
+// JSON-only AuthCrunch configurations retain typed replacement.
+func resolveRuntimeAppConfig(ctx context.Context, repl *caddy.Replacer, secretManagers []SecretsManager, config *authcrunch.Config, oauthDirectives, tokenRefreshDirectives, oauthAuthorizationDirectives, documentsDirectives map[string][]string, log *zap.Logger) error {
+	return resolveRuntimeAppConfigWithAccessTokens(ctx, repl, secretManagers, config, oauthDirectives, tokenRefreshDirectives, oauthAuthorizationDirectives, documentsDirectives, nil, nil, log)
+}
+
+// resolveRuntimeAppConfigWithAccessTokens adds complete profile snapshots while
+// retaining the existing typed/native resolver entrypoints.
+func resolveRuntimeAppConfigWithAccessTokens(ctx context.Context, repl *caddy.Replacer, secretManagers []SecretsManager, config *authcrunch.Config, oauthDirectives, tokenRefreshDirectives, oauthAuthorizationDirectives, documentsDirectives, portalProfiles, policyProfiles map[string][]string, log *zap.Logger) error {
 	if config == nil {
 		return fmt.Errorf("security app config is nil")
 	}
 	if err := validateConfigObjects(config); err != nil {
+		return err
+	}
+	if err := resolveAccessTokens(ctx, repl, secretManagers, config, portalProfiles, policyProfiles); err != nil {
 		return err
 	}
 	if err := resolveOAuthAuthorization(ctx, repl, secretManagers, config, oauthAuthorizationDirectives, log); err != nil {
@@ -313,6 +324,9 @@ func resolveRuntimeAppConfig(ctx context.Context, repl *caddy.Replacer, secretMa
 		}
 	}
 	if err := resolvePortalTokenRefresh(ctx, repl, secretManagers, config, tokenRefreshDirectives, log); err != nil {
+		return err
+	}
+	if err := resolvePortalDocuments(ctx, repl, secretManagers, config, documentsDirectives, log); err != nil {
 		return err
 	}
 	// These Validate methods parse raw instructions. Empty or already-parsed
@@ -372,8 +386,12 @@ func resolveRuntimeAppConfig(ctx context.Context, repl *caddy.Replacer, secretMa
 	}
 
 	for _, cfg := range config.IdentityStores {
+		attachmentName := identityAttachmentName(cfg.Params)
 		if err := substitute(ctx, repl, secretManagers, cfg.Params, "", log); err != nil {
 			return err
+		}
+		if cfg.Kind == "ldap" && attachmentName != "" && identityAttachmentName(cfg.Params) == "" {
+			return fmt.Errorf("identity store attachment resolved to an empty name")
 		}
 		if err := validateIdentityParameters(cfg.Kind, cfg.Params); err != nil {
 			return fmt.Errorf("identity store %q parameters: %w", cfg.Name, err)
@@ -398,7 +416,8 @@ func resolveRuntimeAppConfig(ctx context.Context, repl *caddy.Replacer, secretMa
 			return fmt.Errorf("OAuth directives require exactly one provider named %q", name)
 		}
 	}
-	for _, cfg := range config.IdentityProviders {
+	for providerIndex, cfg := range config.IdentityProviders {
+		attachmentName := identityAttachmentName(cfg.Params)
 		if statements, ok := oauthDirectives[cfg.Name]; ok {
 			// Snapshots recompute defaults, not the shared dispatcher's allowlist.
 			// A JSON snapshot must not hide unsupported fields in its target map.
@@ -413,8 +432,18 @@ func resolveRuntimeAppConfig(ctx context.Context, repl *caddy.Replacer, secretMa
 		} else if err := substitute(ctx, repl, secretManagers, cfg.Params, "", log); err != nil {
 			return err
 		}
+		if cfg.Kind == "saml" && attachmentName != "" && identityAttachmentName(cfg.Params) == "" {
+			return fmt.Errorf("identity provider attachment resolved to an empty name")
+		}
 		if err := validateIdentityParameters(cfg.Kind, cfg.Params); err != nil {
 			return fmt.Errorf("identity provider %q parameters: %w", cfg.Name, err)
+		}
+		// Validate raw selector strings before JSON-based typed validation can
+		// replace invalid UTF-8 supplied by a secret with replacement runes.
+		if cfg.Kind == "oauth" {
+			if err := validateOAuthLoginStoreParameters(cfg.Params); err != nil {
+				return fmt.Errorf("identity provider %d OAuth login store selection is invalid", providerIndex)
+			}
 		}
 		if err := cfg.Validate(); err != nil {
 			return err

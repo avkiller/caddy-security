@@ -53,7 +53,7 @@ host-only scope, path `/`, Secure, HttpOnly, SameSite=None and a 300-second
 lifetime. Its name participates in shared prefix, override and collision checks;
 changing its name does not weaken SAML state or assertion validation.
 
-The cross-device cookie role is supplied by the v1.3.11 shared parser and uses
+The shared parser exposes the cross-device cookie role through
 `cookie cross-device session id name <name>`. It participates in prefix,
 uniqueness and runtime resolution just like the other names. Naming this cookie
 does not enable cross-device login. Use
@@ -102,6 +102,42 @@ names must be valid HTTP cookie names and distinct across all ten roles.
 Names may be explicitly unprefixed. `__Host-` and `__Secure-` remain optional
 compatibility cases; a name alone does not establish the required attributes.
 
+The shared validator reserves the configured SAML and sandbox cookie names
+followed by `_` for per-login transaction cookies. Other portal roles, provider
+login cookies and upstream identity-token cookie names cannot use those prefixes;
+the two dynamic prefixes cannot overlap. This is shared validation, without a
+new Caddy directive. Apply it after prefix and refresh-name overrides resolve.
+
+### Independent Browser Login Proofs
+
+Each local or connected-provider browser sandbox issues
+`<configured-sandbox-name>_<sandbox-id>` at the normalized portal mount. It is
+host-only, HttpOnly, SameSite=Lax, expires after 300 seconds and is Secure unless
+the existing insecure mode is enabled. Ordinary cookie lifetime/domain/path
+settings cannot broaden this proof. Root mounts support explicit `__Host-`
+names; nested mounts require a compatible ordinary or `__Secure-` name.
+
+The sandbox URL selects the state; the independently random cookie value proves
+possession. An exact flow-cookie occurrence must be unique, nonempty and valid.
+Malformed, duplicate or wrong exact proofs never fall back to another cookie.
+For compatibility, starts also issue the original base-name cookie, and requests
+without the exact flow cookie can still use that legacy proof. Legacy-only
+clients retain their single-cookie concurrency limitation.
+
+Completion and termination delete only their own flow cookie. Existing shared
+base-cookie cleanup remains; another pending tab survives through its independent
+proof. Redemption is single-use even if later credential delivery fails. Ordinary
+factor failures remain retryable. Logout does not invalidate unfinished sandbox
+state; its five-minute lifetime and process disposal remain the boundary.
+
+Sixteen visible canonical pending proofs cause HTTP 429 before new state or proof
+issuance. This is a sequential browser budget, not a strict concurrency or rate
+limit: simultaneous starts and clients omitting cookies can bypass that count.
+The separate atomic per-portal sandbox cache admits at most 10000 live entries,
+then returns HTTP 503 without evicting live flows. Expired entries can be pruned.
+Native JSON sandboxes share server admission but retain rotating body proofs;
+they do not issue these browser cookies.
+
 For enabled [portal token refresh](../configuration-authentication/references/token-refresh.md),
 an explicit `token refresh { cookie name ... }` overrides the shared refresh
 name before shared-parser collision checks and cookie factory construction.
@@ -114,7 +150,7 @@ below only describes retired-cookie cleanup.
 
 ### Reserved-Prefix Compatibility
 
-AuthCrunch v1.3.3 preserves `Secure`, `HttpOnly`, `SameSite`, domain, and path
+Cookie deletion preserves `Secure`, `HttpOnly`, `SameSite`, domain, and path
 on matching deletion cookies, with a past expiry and `Max-Age=0`.
 `__Secure-` names require secure cookies. `__Host-` additionally requires no
 Domain and `Path=/`; a configured access path or domain must respect that scope.
@@ -278,6 +314,14 @@ OAuth `IdentityTokenCookieName` belongs to the upstream identity provider,
 which can be shared by portals. A portal prefix never rewrites it. Configure
 that provider explicitly when changing its ID-token cookie name; the portal's
 identity-cookie role is not an override of the shared provider.
+
+Ticket provider browser-binding cookies also belong to their configured provider,
+independently of portal prefixes. Their exact callback path, Secure/HttpOnly,
+host-only and SameSite=Lax scope cannot be overridden by ordinary portal cookie
+attributes. Portal construction and response handling reject collisions with
+portal roles and configured upstream identity cookies. See
+[ticket provider configuration](../configuration-ticket-providers/SKILL.md) for
+custom names, matching deletion and the callback's reserved-prefix restrictions.
 
 ## Validation
 

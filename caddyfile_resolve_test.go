@@ -128,12 +128,17 @@ func TestResolveRuntimeAppConfig(t *testing.T) {
 		shouldErr           bool
 		err                 error
 	}{
+		{name: "named refresh storage native and deferred values", inputFileNamePrefix: "testcase_refresh_store_selection"},
+		{name: "strict access token profile native and deferred values", inputFileNamePrefix: "testcase_access_signer"},
+		{name: "explicit OAuth SAML and LDAP attachment name resolution", inputFileNamePrefix: "testcase_identity_attachments"},
 		{name: "optional cross-device login and binding cookie", inputFileNamePrefix: "testcase_authenticate_with_cross_device"},
 		{name: "direct OAuth settings", inputFileNamePrefix: "testcase_authorize_oauth"},
 		{name: "conditional authentication and LDAP fallback roles", inputFileNamePrefix: "testcase_authenticate_with_challenges"},
 		{name: "match any refresh policy", inputFileNamePrefix: "testcase_authenticate_with_match_any_refresh"},
 		{name: "match any System API policy", inputFileNamePrefix: "testcase_authenticate_with_match_any_system"},
 		{name: "token refresh snapshots and typed config", inputFileNamePrefix: "testcase_authenticate_with_token_refresh"},
+		{name: "provider snapshot realm and mode resolution", inputFileNamePrefix: "testcase_authenticate_with_provider_refresh"},
+		{name: "Documents API typed and complete deferred settings", inputFileNamePrefix: "testcase_authenticate_with_documents"},
 		{name: "named OAuth application credentials remain exact", inputFileNamePrefix: "testcase_security_oauth_applications"},
 		{name: "shared upstream OAuth parser and trust", inputFileNamePrefix: "testcase_authenticate_with_oauth_parser"},
 		{name: "quoted OAuth values remain exact", inputFileNamePrefix: "testcase_authenticate_with_oauth_quoted_values"},
@@ -219,7 +224,7 @@ func TestResolveRuntimeAppConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			err = resolveRuntimeAppConfig(context.TODO(), repl, nil, config, document.Apps.Security.OAuthProviderDirectives, document.Apps.Security.PortalTokenRefreshDirectives, document.Apps.Security.OAuthAuthorizationDirectives, logger)
+			err = resolveRuntimeAppConfigWithAccessTokens(context.TODO(), repl, nil, config, document.Apps.Security.OAuthProviderDirectives, document.Apps.Security.PortalTokenRefreshDirectives, document.Apps.Security.OAuthAuthorizationDirectives, document.Apps.Security.PortalDocumentsDirectives, document.Apps.Security.PortalAccessTokenProfileDirectives, document.Apps.Security.PolicyAccessTokenProfileDirectives, logger)
 			if err != nil {
 				if !tc.shouldErr {
 					t.Fatalf("expected success, got: %v", err)

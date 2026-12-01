@@ -9,9 +9,10 @@ LATEST_GIT_COMMIT:=$(shell git log --format="%H" -n 1 | head -1)
 BUILD_USER:=$(shell whoami)
 BUILD_DATE:=$(shell date +"%Y-%m-%d")
 BUILD_DIR:=$(shell pwd)
-CADDY_VERSION="v2.11.7"
+CADDY_VERSION="v2.11.9"
 
-PYTHON ?= python3
+PYTHON ?= $(shell command -v python3.14 >/dev/null 2>&1 && echo python3.14 || echo python3)
+export PYTHON
 TEST ?= .
 TEST_DIR ?= ./...
 # Go applies this limit to the whole package, including its serial Caddy E2E journeys.
@@ -66,7 +67,7 @@ devbuild:
 		--with github.com/greenpau/caddy-security@$(LATEST_GIT_COMMIT)=$(BUILD_DIR) \
 		--with github.com/greenpau/caddy-security-secrets-static-secrets-manager@latest \
 		--with github.com/greenpau/caddy-trace@latest \
-		--with github.com/greenpau/go-authcrunch@v1.3.11=/Users/greenpau/dev/src/github.com/greenpau/go-authcrunch
+		--with github.com/greenpau/go-authcrunch@v1.7.1=/Users/greenpau/dev/src/github.com/greenpau/go-authcrunch
 	@./bin/authcrunch version
 	@echo "$@: complete"
 
@@ -137,7 +138,7 @@ dep:
 	@go mod verify
 	@$(MAKE) install-test-tools
 
-.PHONY: test-automation ci-check version-check version-sync artifact-id
+.PHONY: test-automation ci-check ci-quality ci-prepare ci-test-shard version-check version-sync artifact-id
 test-automation:
 	@$(PYTHON) -m unittest discover -s assets/scripts/tests -p '*_test.py' -v
 
@@ -181,6 +182,18 @@ ci-check:
 	@$(MAKE) test-automation
 	@$(MAKE) test TEST=. TEST_DIR=./... COVERAGE_DIR=.coverage MINIMUM_COVERAGE=1
 	@$(MAKE) build
+
+# Hosted CI runs these gates alongside Go shards in separate checkouts.
+ci-quality:
+	@$(MAKE) version-check
+	@$(MAKE) test-automation
+	@$(MAKE) build
+
+ci-test-shard:
+	@$(PYTHON) assets/scripts/ci_tests.py run "$(CI_SHARD)"
+
+ci-prepare:
+	@$(PYTHON) assets/scripts/ci_tests.py prepare
 
 version-check:
 	@$(PYTHON) assets/scripts/version.py check

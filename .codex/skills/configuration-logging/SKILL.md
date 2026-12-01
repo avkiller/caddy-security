@@ -1,6 +1,6 @@
 ---
 name: configuration-logging
-description: "Configure AuthCrunch diagnostic skip rules and explain the Caddy middleware logger boundary. Use for component/message filtering; access logs and authorization outcomes are separate concerns."
+description: "Configure AuthCrunch diagnostic skip rules, Caddy credential redaction, and logger boundaries. Use for component/message filtering and safe credential diagnostics; authorization outcomes remain unchanged."
 ---
 
 # Configuration Logging
@@ -8,14 +8,14 @@ description: "Configure AuthCrunch diagnostic skip rules and explain the Caddy m
 ## Supported Scope
 
 The root `security logging` block configures AuthCrunch component diagnostics.
-**Caddy v2.11.7's independent `http.handlers.authentication` logger remains
+**The selected Caddy's independent `http.handlers.authentication` logger remains
 unfiltered. Issue #280 is not fixed by this adapter.** Read the host boundary
 below before recommending the issue's message/error patterns to an operator.
 Current `authorize` Caddyfiles use `http.handlers.authorization`; the legacy
 JSON authentication-provider chain is still supported and emits the host error.
 Do not change that chain's behavior to silence it.
 
-Published AuthCrunch v1.3.4 supplies `Config.Logging`, `pkg/logging`, the shared
+The selected AuthCrunch module supplies `Config.Logging`, `pkg/logging`, the shared
 parser, and root logger wrapping. No local replacement or library release is
 needed for these interfaces. Recheck `go list -m -json` when dependencies change;
 the [dependency workflow](../scripts-and-automation/SKILL.md#local-go-authcrunch-development)
@@ -95,6 +95,83 @@ retain refresh sessions. Existing [runtime restrictions](../coding-directives/re
 still apply: overlapping persistent roots or local identity files are rejected.
 Do not relax those restrictions for logging changes.
 
+## Credential header redaction
+
+Caddy's HTTP server clones the request before authorization for its error and
+access loggers. AuthCrunch's `enable strip token` affects downstream handling,
+not that earlier copy. Caddy's default credential redaction covers standard
+Authorization/Cookie headers, not arbitrary API-key headers. Debug HTTP error
+logs and enabled access logs can therefore contain a supplied API key.
+
+Configure Caddy `format filter` encoders to delete
+`request>headers>X-Api-Key` and every configured custom key header, using
+canonical HTTP header spelling, in both global diagnostic and site access logs.
+The [SQLite API-key example](../configuration-authorization/references/sqlite-api-keys.md)
+includes these host filters and is qualified through the production TLS journey.
+This is field redaction; it preserves the HTTP denial and diagnostic entry.
+It does not implement the component-level host message suppression below or
+resolve issue #280. Keep returned errors and authorization behavior unchanged.
+
+## Credential-bearing request and response URLs
+
+Trusted ticket login carries opaque request identifiers and tickets in query
+parameters. Caddy's earlier request clone also retains that URI. Delete
+`request>uri` and `resp_headers>Location` with filter encoders in both global
+diagnostic and site access logs, as shown in [ticket configuration](../configuration-ticket-providers/SKILL.md).
+Caddy records the issuer redirect in response headers even when request URI is
+deleted. These filters preserve status and denial entries. An issuer or proxy
+needs equivalent protection, including credential-bearing Location headers. Handler query stripping
+or AuthCrunch component skip rules do not provide this field redaction. Qualify
+malformed URI parsing before substituting a narrower query-only filter.
+
+## Authentication event diagnostics
+
+The portal emits the following structured events at INFO/WARN. Caddy delegates
+these calls to AuthCrunch; it does not reconstruct authentication outcomes from
+HTTP status or add a second event stream.
+
+| Event | Level and boundary |
+| --- | --- |
+| `password authentication failed` | WARN after backend password verification fails. Invalid forms and rate limiting can exit earlier. |
+| `totp passcode authentication failed` | WARN after the TOTP backend rejects a passcode. |
+| `u2f authentication failed` | WARN after backend WebAuthn verification fails. Decoder and origin rejection can exit earlier. |
+| `user was successfully authenticated` | INFO after JSON checkpoint login issues its credentials, before writing the final response. |
+
+The three failure events cover JSON and browser checkpoint paths. They include
+canonical `username`, `realm`, `portal_name`, numeric `checkpoint_id`,
+`checkpoint_name`, `checkpoint_type`, `session_id`, `request_id`, `src_ip` and
+`src_conn_ip`. The final JSON event includes the same account/portal attribution
+and correlation fields, plus `authentication_flow=api`; it has no checkpoint or
+source-address requirement. Account attribution comes from the captured
+authenticator, not a submitted email alias or transformed JWT subject.
+
+For connected LDAP accounts, local MFA can run in the attached local account's
+realm. The factor event pairs that local username with its local realm; it does
+not claim that realm is the original federation issuer. `portal_name` identifies
+the configured portal, allowing equal usernames in different realms/portals to
+be distinguished. Request IDs and the portal session cookie are correlation
+inputs, not identity proofs. Jar-free requests can receive a different
+`session_id` on every checkpoint; it is not the sandbox ID or refresh-family ID.
+Caddy's trusted-proxy interpretation owns the source-address fields.
+
+These events are diagnostics, not a complete audit ledger. Browser
+`user passed all authorization checkpoints` precedes final issuance/session
+admission, and the earlier `Successful login` event is not equivalent to the
+final JSON event. The external-provider `Successful login` event retains only
+`session_id`, `request_id`, `auth_method` and `auth_realm`; it omits arbitrary
+provider payloads, which can contain credentials even within nested userinfo
+claims. Its occurrence means provider acceptance, not completed portal issuance.
+API-key exchanges, external-provider callbacks and refresh have separate paths. Even final JSON issuance does not establish that a client
+received the response. Check the actual HTTP/credential outcome independently;
+for example, a rejected browser TOTP input can render HTML with status 200.
+
+Existing skip rules match these messages and textual field values. For example,
+`skip exact text "totp passcode authentication failed"` suppresses that complete
+entry while preserving the rejection and other diagnostics. Matching a portal,
+realm or username value is still a value-only rule: the filter has no field-name
+selector and also matches an identical value in another textual field. Keep
+the separate Caddy diagnostic/access-log redaction controls above.
+
 ## Missing Caddy Host Extension
 
 Trace the pinned host before attempting integration:
@@ -119,7 +196,7 @@ or error during provisioning. Caddy would retain a clone per provider and use
 it for that provider's actual error call. The authorizer could then supply
 `logging.NewFilter(config.Logging).WrapLogger(base)`. Install it before any
 With/WithLazy fields; retain the base logger and existing Sync owner. This is a
-proposed upstream contract, not an API available in v2.11.7.
+proposed upstream contract, not an API available in the selected Caddy host.
 
 A supported scoped core-wrapper hook is another option, provided it wraps the
 existing core rather than tees beside it and is isolated to the correct
@@ -153,6 +230,16 @@ host limitation. They do **not** satisfy the issue's host-suppression acceptance
 criteria. Once the host hook exists, require error-text-only suppression of
 missing-token errors while malformed-token errors from the same logger remain,
 and message-only suppression of the middleware message, through this real process.
+
+`TestCaddyAuthenticationEventsE2E` qualifies exact INFO/WARN authentication events
+through verified Caddy TLS with real password, TOTP and WebAuthn backend failures
+in JSON and form flows. It checks canonical account/portal attribution, source
+addresses, incomplete-versus-final JSON login, unchanged rejection under message
+and field-value suppression, and captured credential redaction in diagnostic and
+access output. A separate DEBUG case checks the same local credential boundary.
+Its WebAuthn inputs reach signature verification; this HTTP test does not claim
+physical-authenticator coverage. `TestAppLoggingInstanceIsolation`
+remains the focused unit coverage for root-filter ownership and immutable rules.
 
 ```sh
 make test TEST='TestParseCaddyfileLogging|TestLogging|TestAppLogging|TestCaddyLoggingE2E|TestCaddyfileAdaptAuthenticationToJSON|TestResolveRuntimeAppConfig' TEST_DIR=. COVERAGE_DIR=.coverage/logging

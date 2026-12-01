@@ -19,7 +19,10 @@ reason to edit or run tests in `../go-authcrunch`.
 
 The parser entry point is `caddyfile.go`. Put `security { ... }` inside Caddy's
 outer global options block, `{ ... }`. Route-level HTTP integrations reference
-configured objects with `authenticate with <portal>` and `authorize with <policy>`.
+configured objects with `authenticate with <portal> [at <mount>]` and
+`authorize with <policy>`. An explicit literal mount validates and enforces the
+portal boundary; omission retains legacy path inference. Use the HTTP integration
+skill for mount reservations, feature agreement and route ordering.
 Define the global `security` option once; duplicate blocks fail instead of
 silently replacing the previous app. Collect declarations inside that one block.
 
@@ -53,7 +56,7 @@ syntax catalogues with these placeholders are not runnable examples.
 ## Workflow
 
 1. Identify the requested auth flow: local login, LDAP, OAuth/OIDC, SAML, API
-   keys, basic auth, registration, SSO app, or policy-only authorization.
+   keys, trusted tickets, basic auth, registration, SSO app, or policy-only authorization.
 2. Follow only the matching Domain Map routes before drafting the Caddyfile.
    HTTP handler placement includes the HTTP integration route; external SAML
    login follows the SAML provider route, separately from portal SSO apps.
@@ -67,6 +70,12 @@ syntax catalogues with these placeholders are not runnable examples.
    and validators, and the fixtures under
    `testdata/caddyfile_adapt/`. Test and fixture changes follow the
    [testing contract](../testing-and-ci/SKILL.md).
+
+Backend declarations implemented under `plugins/` require explicitly selecting
+that companion in the Caddy build with `--with`; importing the security app alone
+provides the core integrations. The [optional companion mapping](../coding-directives/references/host-plugins.md#optional-companion-packages)
+lists package paths and build syntax. Examples using those backends assume their
+companions have been selected.
 
 ## Common Shape
 
@@ -94,7 +103,7 @@ syntax catalogues with these placeholders are not runnable examples.
 example.com {
 	@portal path /auth /auth/*
 	route @portal {
-		authenticate with myportal
+		authenticate with myportal at /auth
 	}
 
 	route /app* {
@@ -108,7 +117,7 @@ Use the optional matcher forms only when needed:
 
 ```caddyfile
 @portal path /auth /auth/*
-authenticate @portal with myportal
+authenticate @portal with myportal at /auth
 authorize /api/* with api_policy
 ```
 
@@ -132,21 +141,28 @@ authorize /api/* with api_policy
   to configure authorization policies, parsed by `caddyfile_authz.go` and
   `caddyfile_authz_*.go`.
 - Use [configuration-crypto](../configuration-crypto/SKILL.md) to configure
-  crypto directives and token or System API keys, parsed by
-  `caddyfile_authn_crypto.go` and `caddyfile_authz_crypto.go`, implemented by
-  `go-authcrunch/pkg/kms`, and resolved by `caddyfile_resolve.go`.
+  crypto directives, named access signers, strict access-token profiles, and
+  token or System API keys. Parsers include `caddyfile_authn_crypto.go`,
+  `caddyfile_authz_crypto.go`, `caddyfile_access_signer.go`, and
+  `caddyfile_access_token_profile.go`; AuthCrunch owns cryptographic validation.
 - Use [configuration-credentials](../configuration-credentials/SKILL.md) to
   configure reusable generic credentials, parsed by `caddyfile_credentials.go`.
 - Use [configuration-identity-stores](../configuration-identity-stores/SKILL.md)
-  to configure local and LDAP stores, parsed by `caddyfile_identity.go` and
-  `caddyfile_identity_store.go`.
+  to configure local, LDAP and SQLite password stores. Built-ins are parsed by
+  `caddyfile_identity.go` and `caddyfile_identity_store.go`; host modules use
+  `caddyfile_identity_backend.go` and their typed parsers.
 - Use [configuration-messaging](../configuration-messaging/SKILL.md) to
-  configure messaging providers, parsed by `caddyfile_messaging.go`.
+  configure email/file transports and SQLite outboxes with owned delivery workers.
+- Use [configuration-ticket-providers](../configuration-ticket-providers/SKILL.md)
+  to configure trusted application tickets, their independent browser cookie,
+  private SQLite storage and issuer integration.
 - Use [configuration-oauth-providers](../configuration-oauth-providers/SKILL.md)
-  to configure external OAuth/OIDC identity providers, parsed by
-  `caddyfile_identity.go`, `caddyfile_identity_provider.go`, and
-  `caddyfile_identity_provider_oauth.go`, delegated to
-  `go-authcrunch/pkg/idp/parser` and `pkg/idp/oauth/parser`.
+  to configure external OAuth/OIDC identity providers and named pending-login
+  storage. Provider syntax uses `caddyfile_identity.go`,
+  `caddyfile_identity_provider.go` and `caddyfile_identity_provider_oauth.go`,
+  delegating to `go-authcrunch/pkg/idp/parser` and `pkg/idp/oauth/parser`.
+  Storage declarations use `caddyfile_oauth_login_store.go`. The registered
+  driver owns backend grammar.
 - Use [configuration-oauth-applications](../configuration-oauth-applications/SKILL.md)
   to register named OAuth clients, configure private registration storage and
   portal `oidc provider` blocks, or provision credentials through the CLI.
@@ -160,8 +176,8 @@ authorize /api/* with api_policy
   to configure SAML login identity providers, parsed by `caddyfile_identity.go`
   and `caddyfile_identity_provider.go`, implemented by `go-authcrunch/pkg/idp/saml`.
 - Use [configuration-registrations](../configuration-registrations/SKILL.md) to
-  configure user registrations, parsed by `caddyfile_user.go` and
-  `caddyfile_user_registration.go`.
+  configure legacy signup and SQLite enrollment workflows, their explicit portal
+  selection, storage and confirmation recovery.
 - Use [configuration-runtime-resolution](../configuration-runtime-resolution/SKILL.md)
   to configure runtime placeholder and secret resolution, applied by
   `caddyfile_resolve.go`.

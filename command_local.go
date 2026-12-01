@@ -29,12 +29,13 @@ import (
 )
 
 func securityCommandGroup(parent *cobra.Command, name, short string) *cobra.Command {
-	cmd := &cobra.Command{Use: name, Short: short, Args: cobra.ArbitraryArgs, RunE: cmdSecurityGroup}
+	cmd := &cobra.Command{Use: name, Short: short, Args: cobra.ArbitraryArgs, RunE: RunSecurityCommandGroup}
 	parent.AddCommand(cmd)
 	return cmd
 }
 
-func securityNoArgs(cmd *cobra.Command, args []string) error {
+// RequireNoSecurityArgs rejects positional values without disclosing them.
+func RequireNoSecurityArgs(cmd *cobra.Command, args []string) error {
 	if len(args) != 0 {
 		return fmt.Errorf("%s accepts named flags only; use --help", cmd.CommandPath())
 	}
@@ -62,9 +63,9 @@ func addSecurityLocalCommands(parent *cobra.Command) {
 		{info, "user", "info", "Read a user record (may include credential hashes)"},
 		{add, "user", "add", "Create a user and return a generated password"},
 		{update, "user", "update", "Change account status, reset a password, or update roles and challenges"},
-		{del, "user", "delete", "Delete the user matching both username and email"},
+		{del, "user", "delete", "Delete the selected local user"},
 	} {
-		cmd := &cobra.Command{Use: action.name, Short: action.short, Args: securityNoArgs}
+		cmd := &cobra.Command{Use: action.name, Short: action.short, Args: RequireNoSecurityArgs}
 		cmd.Long = action.short + ".\n\nUse --config for client YAML, separate from the server Caddyfile. The config realm identifies the administrator; --realm selects the database to manage. Success prints JSON. User creation and password reset print a new password: protect stdout. Requests are never automatically retried. Use connect to replace expired credentials."
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error { return runSecurityLocal(cmd, action.operation) }
 		flags := cmd.Flags()
@@ -77,7 +78,12 @@ func addSecurityLocalCommands(parent *cobra.Command) {
 		}
 		if action.name == "user" {
 			flags.String("username", "", "Target username (required)")
-			flags.String("email", "", "Target email address (required)")
+			emailHelp := "Target local email address (required)"
+			if action.operation != "add" {
+				emailHelp = "Target local email address (omit only for automatically provisioned accounts without local email aliases)"
+				cmd.Long += "\n\nUse the stored username from list users. Email may be omitted only for automatically provisioned accounts without local email aliases. Ordinary accounts and accounts with a local email alias require the matching email. The server checks the current account during the operation."
+			}
+			flags.String("email", "", emailHelp)
 		}
 		if action.operation == "add" {
 			flags.String("name", "", "Full display name (required)")
@@ -122,6 +128,11 @@ func securityLocalPayload(cmd *cobra.Command, operation string) (string, []byte,
 			continue
 		}
 		value, _ := flags.GetString(name)
+		// Only the server's current stored record can authorize an empty email
+		// selector. Preserve it on the wire without guessing account kind here.
+		if name == "email" && value == "" && (operation == "info" || operation == "delete" || operation == "update") {
+			continue
+		}
 		if strings.TrimSpace(value) == "" || !utf8.ValidString(value) || strings.ContainsAny(value, "\r\n\x00") {
 			return "", nil, false, fmt.Errorf("a valid --%s is required", name)
 		}

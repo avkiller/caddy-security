@@ -39,6 +39,8 @@ const (
 //
 //	authentication portal <name> {
 //		crypto key sign-verify <shared_secret>
+//		access signer <name>
+//		access token profile { ... }
 //		oidc provider { ... }
 //		token refresh { ... }
 //		ui { ... }
@@ -49,15 +51,19 @@ const (
 //		enable source ip tracking
 //		<enable|disable> admin api
 //		<enable|disable> admin api private key export
+//		<enable|disable> documents api
+//		documents api <setting> <value> [<value>...]
 //		<enable|disable> cross-device login
 //		enable identity store <name> [<name>...]
 //		enable identity provider <name> [<name>...]
 //		enable sso provider <name> [<name>...]
+//		enable user registration <name> [<name>...]
 //		trust <login|logout> redirect uri domain [exact|partial|prefix|suffix|regex] <domain> path [exact|partial|prefix|suffix|regex] <path>
 //	}
 //
-// Registration is configured with user registration in security and attached to
-// an identity store; there is no enable user registration portal directive.
+// Registrations are declared globally and bound to an enabled identity store.
+// External workflows require explicit enable user registration selection;
+// eligible legacy local registrations retain their implicit default selection.
 // Cross-device login is omitted/disabled by default. Collect its complete
 // statements before shared validation so imports cannot override a prior choice.
 //
@@ -89,13 +95,44 @@ func parseCaddyfileAuthentication(d *caddyfile.Dispenser, app *App) error {
 		var adminStatements []string
 		var oidcStatements []string
 		var tokenRefreshStatements []string
+		var accessProfileStatements []string
+		var accessSignerSeen bool
 		var crossDeviceStatements []string
+		var documentsStatements []string
 		nesting := d.Nesting()
 		for d.NextBlock(nesting) {
 			k := d.Val()
+			if isDocumentsAPIDirective(d) {
+				statement, err := readCaddyfileDocumentsAPI(d)
+				if err != nil {
+					return err
+				}
+				documentsStatements = append(documentsStatements, statement)
+				continue
+			}
 			v := d.RemainingArgs()
 			rootDirective = mkcp(authnPrefix, args[0], k)
 			switch k {
+			case "access":
+				if len(v) > 0 && v[0] == "signer" {
+					if accessSignerSeen {
+						return d.Errf("access signer is already configured")
+					}
+					selection, err := readCaddyfileAccessSignerSelection(d, v)
+					if err != nil {
+						return err
+					}
+					p.AccessSigner, accessSignerSeen = selection, true
+					continue
+				}
+				if accessProfileStatements != nil {
+					return d.Errf("access token profile is already configured")
+				}
+				statements, err := readCaddyfileAccessTokenProfile(d, v)
+				if err != nil {
+					return err
+				}
+				accessProfileStatements = statements
 			case "token":
 				if tokenRefreshStatements != nil {
 					return d.Errf("token refresh is already configured for portal %q", p.Name)
@@ -175,6 +212,9 @@ func parseCaddyfileAuthentication(d *caddyfile.Dispenser, app *App) error {
 					return err
 				}
 			default:
+				if documentsStatements != nil {
+					return d.Errf("unsupported authentication portal directive following documents API")
+				}
 				// A split or malformed continuation must not echo arguments from
 				// a pending feature statement before aggregate validation runs.
 				if crossDeviceStatements != nil {
@@ -196,6 +236,19 @@ func parseCaddyfileAuthentication(d *caddyfile.Dispenser, app *App) error {
 
 		if err := configurePortalAdminAPI(p, adminStatements); err != nil {
 			return d.Errf("%s.portal %q admin API: %v", authnPrefix, p.Name, err)
+		}
+		if documentsStatements != nil {
+			if cookieDirectivesNeedResolution(documentsStatements) {
+				if app.PortalDocumentsDirectives == nil {
+					app.PortalDocumentsDirectives = make(map[string][]string)
+				}
+				if _, exists := app.PortalDocumentsDirectives[p.Name]; exists {
+					return d.Errf("duplicate documents portal %q", p.Name)
+				}
+				app.PortalDocumentsDirectives[p.Name] = documentsStatements
+			} else if err := configurePortalDocuments(p, documentsStatements); err != nil {
+				return d.Errf("portal %q documents API: %v", p.Name, err)
+			}
 		}
 
 		if tokenRefreshStatements != nil {
@@ -242,7 +295,33 @@ func parseCaddyfileAuthentication(d *caddyfile.Dispenser, app *App) error {
 			}
 			p.CrossDeviceLogin = config
 		}
-		if err := app.Config.AddAuthenticationPortal(p); err != nil {
+		deferredProfile := accessProfileStatements != nil && cookieDirectivesNeedResolution(accessProfileStatements)
+		if deferredProfile {
+			if _, exists := app.PortalAccessTokenProfileDirectives[p.Name]; exists {
+				return d.Errf("duplicate access token profile portal")
+			}
+		} else if accessProfileStatements != nil {
+			profile, err := parseAccessTokenProfile(accessProfileStatements)
+			if err != nil {
+				return d.Errf("invalid access token profile configuration")
+			}
+			p.AccessTokenProfile = profile
+		}
+		if deferredProfile {
+			// Core validation never accepts unresolved profile values. Validate
+			// other settings on a temporary consumer, then retain the actual
+			// selector and complete body for strict resolved validation.
+			validation := *p
+			validation.AccessSigner, validation.AccessTokenProfile = "", nil
+			if err := app.Config.AddAuthenticationPortal(&validation); err != nil {
+				return err
+			}
+			validation.AccessSigner = p.AccessSigner
+			if app.PortalAccessTokenProfileDirectives == nil {
+				app.PortalAccessTokenProfileDirectives = make(map[string][]string)
+			}
+			app.PortalAccessTokenProfileDirectives[p.Name] = accessProfileStatements
+		} else if err := app.Config.AddAuthenticationPortal(p); err != nil {
 			return err
 		}
 	default:

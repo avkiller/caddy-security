@@ -30,16 +30,24 @@ outside the test budget. Smaller hosts can legitimately refuse large fixtures.
 The reusable GitHub Actions build workflow explicitly sets `TEST_MEMORY_MB=6144`
 (6 GiB) for its public `ubuntu-24.04` runner, including release validation.
 [GitHub documents 16 GB RAM for this runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories).
-This gives the race-enabled Caddy and Chrome process tree additional headroom;
-local defaults, Go's per-process soft target, concurrency and all other guards
-remain unchanged. Do not copy this override onto an 8 GiB host: the guard rejects
-budgets above half of detected physical RAM. Reassess the override if the runner
-type or repository visibility changes.
+This gives each race-enabled Caddy/Chrome shard additional headroom. Hosted shards
+also set `TEST_GOMAXPROCS=4`, `TEST_PACKAGE_PARALLELISM=2`, `TEST_PARALLELISM=4`,
+`TEST_GO_MEMORY_MB=1024`, `TEST_MAX_PROCESSES=256`, and `TEST_ARTIFACT_MB=512`.
+Local defaults remain unchanged. Do not copy the aggregate memory override onto
+an 8 GiB host: the guard rejects budgets above half of detected physical RAM.
+Reassess the overrides if runner capacity or repository visibility changes.
 
-The full suite runs Caddy journeys sequentially; cross-device expiration alone
-waits five minutes. Keep the 60-minute package budget inside the 70-minute guard
-budget and the 75-minute CI job budget, leaving time for compilation, reports,
-setup, builds and uploads. Individual E2E subprocess deadlines remain shorter.
+An unsplit local suite runs Caddy journeys sequentially; hosted CI partitions the
+root package across separate runners and prepares shared race/fixture builds
+once. Direct OAuth pending expiry and cross-device expiration each wait five
+minutes on dedicated runners. Keep the 60-minute package budget inside the 70-minute guard budget.
+Hosted shard jobs allow 85 minutes for separate guarded discovery, setup, reports
+and uploads; these diagnostic limits are unchanged. The balancing target is
+under five minutes per ordinary shard and under seven minutes including setup.
+Cold-cache preparation and runner variability require hosted timing confirmation.
+Individual E2E subprocess deadlines remain shorter. Read the
+[parallel CI contract](../../testing-and-ci/references/parallel-ci.md) when
+changing these boundaries or comparing shard timing/resource evidence.
 For browser scenarios, dispose completed contexts before opening unrelated
 devices; Chrome retains renderer and window processes while contexts stay live.
 Check the resource evidence with the unchanged memory limit after such changes.
@@ -50,8 +58,9 @@ show little elapsed time. Compare `run.json` start/end timestamps with
 `duration_ns` and inspect the failing request timestamps before diagnosing a
 timeout regression. Preserve the failed bundle and rerun after stabilizing the
 host; do not relax expiry checks or automatically retry a failed assertion.
-On macOS with AC power, `caffeinate -is make test` holds temporary idle and
-system-sleep assertions for the command's lifetime. The `-s` assertion only
+On macOS with AC power, prefix the selected test command with `caffeinate -is`
+to hold temporary idle and system-sleep assertions for the command's lifetime;
+retain its `TEST` and package filters. The `-s` assertion only
 applies on AC power; an idle-only assertion can still allow a return to deep idle
 after a maintenance wake. Check `pmset -g assertions` when sleep continues.
 These assertions do not change persistent power settings or prevent clock
@@ -96,8 +105,8 @@ do not share this lock. Agents must serialize other expensive work too.
 ## Output and evidence
 
 The guard prints elapsed time, current aggregate memory and process count every
-10 seconds, including during compilation and report generation. Pinned tested
-v1.1.0 also streams test activity and bounded log previews, identifies reporting
+10 seconds, including during compilation and report generation. The pinned
+`tested` tool also streams test activity and bounded log previews, identifies reporting
 stages, and prints a heartbeat during quiet work. Keep its default live output
 enabled; `--quiet` and `--format json` suppress it. Forwarded child output has a
 256 KiB per-second burst limit, with a fresh allowance each second; there is no
@@ -135,7 +144,7 @@ For investigation, start with a selected package/test under `make test`. For a
 narrow command outside the report lifecycle, retain the same guard:
 
 ```sh
-COVERAGE_DIR=.coverage/debug python3 assets/scripts/test_guard.py run go test -race -count=1 . -run '^TestAuthzResponseContract$'
+COVERAGE_DIR=.coverage/debug python3.14 assets/scripts/test_guard.py run go test -race -count=1 . -run '^TestAuthzResponseContract$'
 ```
 
 Check active processes and the recorded peak before changing any budget. A
@@ -171,3 +180,38 @@ This includes browser refresh, persistent runtime capacity/restarts, CLI builds
 and composed authentication/authorization. Synthetic resource fixtures alone do
 not establish that these workflows fit the default budgets. Official OP
 conformance remains opt-in and separate.
+
+## Browser network interruptions
+
+A browser `TypeError: Failed to fetch` does not identify the transport cause.
+Use bounded CDP `Network.loadingFailed` diagnostics alongside request/response
+events. Retain the scenario stage, fixed endpoint classification, HTTP status,
+network error code and cancellation flag. Exclude URLs with queries, headers,
+cookies, request bodies and credential responses. Keep diagnostic overlays and
+their hashes with the original failure evidence.
+
+Chrome can reset active connections when its network-change notifier reports
+an address or routing change; see the
+[Chromium connection reset implementation](https://chromium.googlesource.com/chromium/src/+/5713c0915ae0910437e2071c7862eb2009246615%5E%21/).
+When the captured error is `net::ERR_NETWORK_CHANGED`, retain it as a transport
+interruption and preserve the failed parent result. Do not retry a password,
+refresh or other potentially committed request to turn it into a passing test.
+
+For a localhost-only suite, a disposable Linux network namespace can isolate
+host network notifications. Cache dependencies first. Verify that the
+network namespace differs from the caller's before enabling its loopback
+interface, and run the test and Chrome as the original nonroot UID/GID and
+supplementary groups, with no effective capabilities. Preserve the original
+user namespace and filesystem ownership: nested user namespaces can show
+root-owned ancestors as unmapped owners even after restoring the numeric user
+ID, correctly triggering private-storage rejection. When privileged network
+setup is available, create only the network namespace and drop privileges
+before executing tests. Check that `/` still has owner UID 0 and that the
+test process remains nonroot. Never weaken storage ownership checks to make
+the isolation setup pass. Keep the
+browser sandbox, TLS verification, negative controls and resource guard intact.
+Record the namespace mode, command and original exit status. This does not
+qualify external-network behavior. If namespace setup is unavailable, retain
+the limitation and original failure rather than weakening browser security or
+changing the host network. Focused repetitions and a later full gate remain
+separate evidence; they do not erase the original failure.

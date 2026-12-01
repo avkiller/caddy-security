@@ -28,6 +28,7 @@ import (
 	"io"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -108,6 +109,7 @@ func TestCaddyCrossDeviceProvidersProcess(t *testing.T) {
 				location = r.header.Get("Location")
 			}
 			callback := approver.request(t, "GET", location, nil, nil)
+
 			callback.requireStatus(t, 303)
 			if mode == "disabled" {
 				approver.request(t, "GET", f.base+"/protected", nil, nil).requireStatus(t, 200)
@@ -155,13 +157,20 @@ type crossDeviceSAMLSession struct{}
 
 func (crossDeviceSAMLSession) GetSession(_ http.ResponseWriter, _ *http.Request, _ *samllib.IdpAuthnRequest) *samllib.Session {
 	now := time.Now()
-	return &samllib.Session{ID: "cross-device-idp-session", Index: "cross-device-idp-index", CreateTime: now, ExpireTime: now.Add(time.Hour), NameID: "saml-user@example.test", UserName: "saml-user", UserEmail: "saml-user@example.test", UserCommonName: "SAML User", CustomAttributes: []samllib.Attribute{
+	return &samllib.Session{ID: "cross-device-idp-session", Index: "cross-device-idp-index", CreateTime: now, ExpireTime: now.Add(time.Hour), NameID: "saml-user@example.test", NameIDFormat: "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent", UserName: "saml-user", UserEmail: "saml-user@example.test", UserCommonName: "SAML User", CustomAttributes: []samllib.Attribute{
 		{Name: "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress", Values: []samllib.AttributeValue{{Type: "xs:string", Value: "saml-user@example.test"}}},
 		{Name: "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/displayname", Values: []samllib.AttributeValue{{Type: "xs:string", Value: "SAML User"}}},
+		{Name: "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name", Values: []samllib.AttributeValue{{Type: "xs:string", Value: "saml-user"}}},
 	}}
 }
 
-func testCaddyCrossDeviceSAML(t *testing.T, cert, key string, roots *x509.CertPool, pair tls.Certificate) {
+// newCrossDeviceSAMLFixture retains the real signed IdP exchange for focused
+// host journeys; configure may amend Caddy routing and destination trust.
+func newCrossDeviceSAMLFixture(t *testing.T, cert, key string, roots *x509.CertPool, pair tls.Certificate, configure func(string) string, hostname ...string) (*localIdentityFixture, string) {
+	t.Helper()
+	if len(hostname) > 1 || len(hostname) == 1 && hostname[0] != "localhost" {
+		t.Fatal("unsupported fixture IdP hostname")
+	}
 	signingKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -178,6 +187,13 @@ func testCaddyCrossDeviceSAML(t *testing.T, cert, key string, roots *x509.CertPo
 	sp := &crossDeviceSAMLProvider{}
 	idpServer := httptest.NewUnstartedServer(nil)
 	idpURL := "https://" + idpServer.Listener.Addr().String()
+	if len(hostname) == 1 {
+		_, port, err := net.SplitHostPort(idpServer.Listener.Addr().String())
+		if err != nil {
+			t.Fatal("cannot resolve fixture IdP listener")
+		}
+		idpURL = "https://" + net.JoinHostPort(hostname[0], port)
+	}
 	parseURL := func(value string) url.URL {
 		u, err := url.Parse(value)
 		if err != nil {
@@ -222,9 +238,18 @@ func testCaddyCrossDeviceSAML(t *testing.T, cert, key string, roots *x509.CertPo
 		sp.metadata = serviceProvider.Metadata()
 		provider := fmt.Sprintf("saml identity provider saml_upstream {\nrealm cross-device\ndriver generic\nentity_id urn:caddy:cross-device\nidp_login_url %s/sso\nidp_metadata_location %q\nidp_sign_cert_location %q\nacs_url %s/auth/saml/cross-device\n}\n", idpURL, metadataPath, signingPath, base)
 		input = strings.Replace(input, "security {", "security {\n"+provider, 1)
-		return strings.Replace(input, "enable identity stores localdb excludeddb", "enable identity provider saml_upstream", 1)
+		input = strings.Replace(input, "enable identity stores localdb excludeddb", "enable identity provider saml_upstream", 1)
+		if configure != nil {
+			input = configure(input)
+		}
+		return input
 	}}
 	f := crossDeviceFixture(t, options, "enable cross-device login\ntransform user {\nmatch realm cross-device\naction add role authp/user\n}", cert, key, roots)
+	return f, idpURL
+}
+
+func testCaddyCrossDeviceSAML(t *testing.T, cert, key string, roots *x509.CertPool, pair tls.Certificate) {
+	f, idpURL := newCrossDeviceSAMLFixture(t, cert, key, roots, pair, nil)
 	requester, approver := crossDeviceBrowser(t, f.oidcRPFixture), crossDeviceBrowser(t, f.oidcRPFixture)
 	i := crossDeviceStart(t, requester)
 	crossDeviceBegin(t, approver, i)
@@ -261,6 +286,7 @@ func testCaddyCrossDeviceSAML(t *testing.T, cert, key string, roots *x509.CertPo
 		t.Fatal("IdP omitted signed response or browser state")
 	}
 	callback := approver.request(t, "POST", form.action, form.values, http.Header{"Origin": {idpURL}, "Sec-Fetch-Site": {"cross-site"}})
+
 	callback.requireStatus(t, 303)
 	if callback.header.Get("Location") != "/auth/cross-device/confirm" {
 		t.Fatal("signed SAML callback lost the cross-site binding")

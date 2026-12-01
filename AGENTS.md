@@ -77,12 +77,33 @@ modules register from package `init` hooks.
   `caddyfile_authz_*` files parse authorization policy subdirectives such as
   ACLs, shortcuts, bypass rules, crypto, header injection, and miscellaneous
   policy settings. `caddyfile_utils.go` contains small parser helpers.
+- `app_messaging.go` binds caller-owned notification providers.
+  Optional leased delivery queues start with the app and stop after producers drain.
 - `caddyfile_resolve.go` applies Caddy replacer values and
   `security.secrets.*` plugin lookups to authcrunch configuration during
   provisioning.
+- `app_identity_stores.go` binds host-owned identity stores to the AuthCrunch
+  root. Companion modules can add offline tools through `RegisterSecurityCommands`.
+- `caddyfile_credential_authenticator.go` declares named API-key backends. `app_credential_authenticators.go` binds them
+  before root construction and shares handles only within one app.
+  The authorization skill owns configuration and required Caddy log redaction.
 - `caddyfile_state.go` adapts the optional root runtime-state block. Persistent
   roots are constructed in `App.Start`; overlapping persistent reload is rejected
   before candidate routes start, and Cleanup drains calls before root disposal.
+- `app_identity_providers.go` binds caller-owned login providers to the root;
+  ticket providers retain trusted application issuance and browser binding.
+- `app_registration_workflows.go` binds caller-owned enrollment workflows after
+  account stores and notification queues. A selected workflow can validate its
+  declared dependencies before any live backend opens.
+- `plugins/<category>-<backend>/` contains opt-in Caddy companions for
+  AuthCrunch backends, including claims, external decisions, secrets, identities,
+  credentials, messaging, enrollment, signing and OAuth/refresh storage.
+  `pkg/plugin` owns their public typed contracts. The root never imports
+  companion packages; operators select each one with an explicit xcaddy
+  `--with` argument. Concrete companion types live in their own packages. The
+  coding directives' host-plugin reference owns package mappings, registration
+  and lifetime rules. For SQLite module implementations and CLI commands, use the
+  [SQLite companion repository](https://github.com/greenpau/caddy-security-sqlite).
 - `*_test.go` files sit beside the code they exercise. `caddyfile_adapt_test.go`
   is fixture-driven and compares Caddyfile input against expected adapted JSON.
 - `testdata/caddyfile_adapt/` contains `.Caddyfile`, `.json`, optional `.env`,
@@ -129,6 +150,11 @@ When changing syntax or updating Caddy/go-authcrunch, follow
 to audit Caddyfiles, parser syntax comments, delegated upstream grammar, and
 the corresponding configuration skills together.
 
+[configuration-oauth-providers](.codex/skills/configuration-oauth-providers/SKILL.md)
+also owns named `oauth login store` backends and deployment namespaces for
+shared pending upstream OAuth transactions. Their lifetime is independent of
+completed portal/root-state sessions; the app owns and drains borrowed clients.
+
 The configuration router delegates `oauth application <nickname>`
 registrations, private `oauth registration store` configuration, the
 `security oauth` and `security oidc` CLI commands, and portal `oidc provider` blocks
@@ -144,7 +170,8 @@ stop/start deployment boundary. Direct OAuth without a portal belongs to
 [configuration-logging](.codex/skills/configuration-logging/SKILL.md) owns root
 diagnostic skip rules and issue #280's logger ownership boundary.
 AuthCrunch component filtering does not suppress
-Caddy v2.11.7's independent authentication middleware logger.
+Caddy's independent authentication middleware logger; verify its behavior against
+the dependency selected in `go.mod`.
 
 ## Portal API Integration
 

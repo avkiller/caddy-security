@@ -77,12 +77,28 @@ Keep the root package focused on Caddy app/plugin wiring and Caddyfile parsing.
 Use `pkg/util` only for small reusable helpers that are truly package-external
 or shared across multiple root-package files.
 
+Keep optional AuthCrunch backend companions under
+`plugins/<category>-<backend>`, with typed public extension contracts in
+`pkg/plugin`. The root must not import any package under `plugins/`, directly
+or transitively. Operators select each companion with an explicit xcaddy
+`--with github.com/greenpau/caddy-security/plugins/<category>-<backend>` argument
+or a Go import in their own executable. Companion packages must not import the
+root. Test-only aliases and fixture executables explicitly opt into their
+companions. The
+[host plugin contract](references/host-plugins.md#optional-companion-packages)
+owns the package mapping, registration, shared parsing and validation surfaces.
+
 ## Caddy Modules
 
 For runtime construction, ownership, request draining, reload, or cleanup work,
 read [Runtime lifecycle](references/runtime-lifecycle.md). It traces Caddy's
 host ordering, the app's disposal contract, identity-file ownership restrictions,
 and the unit/E2E tests that verify those behaviors.
+
+For AuthCrunch backend adapters, read
+[Host plugin contracts](references/host-plugins.md). It defines module naming,
+typed bindings, factory versus backend ownership, and the public root injection
+boundaries. Check those boundaries before exposing a new backend selector.
 
 Register Caddy modules and Caddyfile directives in `init` functions near the
 module implementation. Provide a `CaddyModule` method with the correct public
@@ -228,7 +244,7 @@ payloads.
 Diagnostic suppression is governed by [configuration-logging](../configuration-logging/SKILL.md).
 Delegate rule parsing and immutable filters to AuthCrunch. Its root logger
 wrapping does not reach Caddy's private authentication middleware logger, and
-Caddy v2.11.7's custom cores only tee output. Keep that upstream limitation
+the selected Caddy's custom cores only tee output. Keep that upstream limitation
 explicit; never change authentication results to silence a host log.
 
 ## Style
@@ -269,6 +285,10 @@ blocks. Avoid comments that merely restate the code.
 Code changes require relevant unit tests and E2E tests that exercise the changed
 behavior under the [required coverage contract](../testing-and-ci/SKILL.md#required-coverage-for-code-changes).
 Add or amend missing coverage and run the applicable checks in this repository.
+Use the testing skill's [change-based selection](../testing-and-ci/SKILL.md#select-tests-from-the-change)
+for final validation as well as editing: identify the unit tests, E2E parents
+and affected fixture subtests that cover the diff. Do not append a full-suite
+run to a focused code fix by default.
 
 Add focused parser coverage in the closest `caddyfile_*_test.go` when changing
 Caddyfile syntax or validation. Include malformed cases when the parser has a
@@ -288,8 +308,9 @@ Use `go-cmp` diffs or semantic JSON map comparison for test assertions. Avoid
 order-sensitive string comparisons for JSON unless the surrounding test already
 requires formatted output.
 
-After fixture or parser work, run the narrow relevant test first, then broaden
-according to the `testing-and-ci` skill.
+After fixture or parser work, run the selected tests and affected fixture
+subtests. Broaden only when another changed contract or failure requires it,
+following the `testing-and-ci` skill.
 
 ## Acceptance criteria
 

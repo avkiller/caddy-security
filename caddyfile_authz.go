@@ -34,12 +34,15 @@ const (
 //
 //	authorization policy <name> {
 //		crypto key verify <shared_secret>
+//		access token profile { ... }
 //		set auth url <url>
 //		allow roles <role> [<role>...]
 //		deny <field> <value> [<value>...]
 //		acl field <name> { ... }
 //		acl rule { ... }
 //		acl default <allow|deny>
+//		claims enrichment static { ... }
+//		external authorization httpjson { ... }
 //		bypass uri <exact|partial|prefix|suffix|regex> <path>
 //		validate bearer header
 //		inject headers with claims
@@ -79,12 +82,42 @@ func parseCaddyfileAuthorization(d *caddyfile.Dispenser, app *App) error {
 		}
 		d.Prev()
 		var fields []*acl.FieldConfig
+		var claimsEnrichment *ClaimsEnrichmentBinding
+		var externalAuthorization *ExternalAuthorizationBinding
 		var oauthStatements []string
+		var accessProfileStatements []string
 		nesting := d.Nesting()
 		for d.NextBlock(nesting) {
 			k := d.Val()
 			rootDirective = mkcp(authzPrefix, args[0], k)
 			switch k {
+			case "access":
+				if accessProfileStatements != nil {
+					return d.Errf("access token profile is already configured")
+				}
+				statements, err := readCaddyfileAccessTokenProfile(d, d.RemainingArgs())
+				if err != nil {
+					return err
+				}
+				accessProfileStatements = statements
+			case "external":
+				if externalAuthorization != nil {
+					return d.Errf("authorization policy permits one external authorization block")
+				}
+				var err error
+				externalAuthorization, err = parseCaddyfileExternalAuthorization(d, p.Name)
+				if err != nil {
+					return err
+				}
+			case "claims":
+				if claimsEnrichment != nil {
+					return d.Errf("authorization policy permits one claims enrichment block")
+				}
+				var err error
+				claimsEnrichment, err = parseCaddyfileClaimsEnrichment(d, p.Name)
+				if err != nil {
+					return err
+				}
 			case "}":
 				return d.Errf("authorization policy %q requires an unquoted closing brace", p.Name)
 			case "use", "oauth":
@@ -142,6 +175,18 @@ func parseCaddyfileAuthorization(d *caddyfile.Dispenser, app *App) error {
 		if err := p.ConfigureAccessListFields(fields); err != nil {
 			return d.Errf("authorization policy %q: %v", p.Name, err)
 		}
+		deferredProfile := accessProfileStatements != nil && cookieDirectivesNeedResolution(accessProfileStatements)
+		if deferredProfile {
+			if _, exists := app.PolicyAccessTokenProfileDirectives[p.Name]; exists {
+				return d.Errf("duplicate access token profile policy")
+			}
+		} else if accessProfileStatements != nil {
+			profile, err := parseAccessTokenProfile(accessProfileStatements)
+			if err != nil {
+				return d.Errf("invalid access token profile configuration")
+			}
+			p.AccessTokenProfile = profile
+		}
 		deferredOAuth := cookieDirectivesNeedResolution(oauthStatements)
 		if deferredOAuth {
 			if _, exists := app.OAuthAuthorizationDirectives[p.Name]; exists {
@@ -158,6 +203,18 @@ func parseCaddyfileAuthorization(d *caddyfile.Dispenser, app *App) error {
 		}
 		if err := app.Config.AddAuthorizationPolicy(p); err != nil {
 			return d.WrapErr(err)
+		}
+		if deferredProfile {
+			if app.PolicyAccessTokenProfileDirectives == nil {
+				app.PolicyAccessTokenProfileDirectives = make(map[string][]string)
+			}
+			app.PolicyAccessTokenProfileDirectives[p.Name] = accessProfileStatements
+		}
+		if claimsEnrichment != nil {
+			app.ClaimsEnrichment = append(app.ClaimsEnrichment, claimsEnrichment)
+		}
+		if externalAuthorization != nil {
+			app.ExternalAuthorization = append(app.ExternalAuthorization, externalAuthorization)
 		}
 		// Publish deferred settings only after validation accepts the policy.
 		// A failed ACL must not leave an orphaned entry or prevent a retry.

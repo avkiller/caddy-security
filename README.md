@@ -18,6 +18,23 @@ To retain sessions and generated signing keys across restarts, enable
 It supports portals and direct OAuth policies without a portal. Persistent
 deployments require a complete stop/start; overlapping reload is rejected.
 
+AuthCrunch backend companions are opt-in. Build Caddy with the security app
+and a `--with` argument for each required companion. For SQLite, use the
+[standalone SQLite bundle](https://github.com/greenpau/caddy-security-sqlite).
+For Consul KV, use the
+[standalone Consul bundle](https://github.com/greenpau/caddy-security-consul).
+
+```sh
+xcaddy build \
+    --with github.com/greenpau/caddy-security \
+    --with github.com/greenpau/caddy-security-sqlite
+```
+
+Use compatible release tags for the app and its companions. The default
+`cmd/authcrunch` and `make build` include the security app. See the
+[package and module mapping](.codex/skills/coding-directives/references/host-plugins.md#optional-companion-packages)
+for package paths and integration contracts.
+
 Please show your **appreciation for this work** and :star: :star: :star:
 
 Please consider **sponsoring this project** via Github Sponsors!
@@ -42,9 +59,10 @@ Run `bin/authcrunch security version` to display the linked go-authcrunch versio
 See [version diagnostics](.codex/skills/scripts-and-automation/SKILL.md#security-dependency-version)
 for module replacement details.
 
-Download Caddy with the plugins enabled:
-* <a href="https://caddyserver.com/api/download?os=windows&arch=amd64&p=github.com%2Fgreenpau%2Fcaddy-security%40v1.4.1&p=github.com%2Fgreenpau%2Fcaddy-trace%40v1.1.13" target="_blank">windows/amd64</a>
-* <a href="https://caddyserver.com/api/download?os=linux&arch=amd64&p=github.com%2Fgreenpau%2Fcaddy-security%40v1.4.1&p=github.com%2Fgreenpau%2Fcaddy-trace%40v1.1.13" target="_blank">linux/amd64</a>
+Download Caddy with the security app enabled:
+<!-- caddy-security-downloads -->
+* <a href="https://caddyserver.com/api/download?os=windows&arch=amd64&p=github.com%2Fgreenpau%2Fcaddy-security%40v1.8.1&p=github.com%2Fgreenpau%2Fcaddy-trace%40v1.1.13" target="_blank">windows/amd64</a>
+* <a href="https://caddyserver.com/api/download?os=linux&arch=amd64&p=github.com%2Fgreenpau%2Fcaddy-security%40v1.8.1&p=github.com%2Fgreenpau%2Fcaddy-trace%40v1.1.13" target="_blank">linux/amd64</a>
 
 ## Tests and Reports
 

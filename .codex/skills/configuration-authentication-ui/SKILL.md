@@ -7,14 +7,24 @@ description: "Configure portal UI templates, static assets, themes, languages, l
 
 ## Published UI contract
 
-The v1.3.3 embedded portal and OIDC pages supply their themed layouts and
+The selected embedded portal and OIDC pages supply their themed layouts and
 browser color preference behavior automatically. `theme basic` remains the
 only registered Caddy theme; do not invent `theme dark` or `theme light`.
-Profile assets include `profile/images/banner.svg`, `favicon.svg` and
-`logo.svg`. Custom static PNG assets remain supported. Avoid pinning internal
+Profile assets include `profile/favicon.svg` and `profile/logo.svg`.
+Custom static PNG assets remain supported. Avoid pinning internal
 hashed assets when customizing templates; inspect the selected embedded UI.
 Conditional flow selection and profile policy editing need no extra UI setting;
 see [authentication flows](../authentication-portal-api/references/authentication-flows.md).
+
+The embedded apps use `<mount>/profile/` (User Profile), `<mount>/operator/`
+(Security Manager) and `<mount>/documents/` (File Vault). The profile shell is
+always available; its APIs retain their independent enablement. Security Manager
+requires the admin API and an administrator role. File Vault requires an enabled,
+initialized Documents API and an administrator or user role; the same roles
+permit profile access. The portal adds links for enabled apps the user may access.
+Only each enabled app's exact `manifest.json` is public; other assets require
+authorization. Keep the full portal mount when routing these apps: the library
+supplies the HTML base path and embedded assets without separate Caddy handlers.
 
 ## Purpose
 
@@ -104,6 +114,8 @@ and their embedded script instead of copying runtime assets into Caddy. Use
 [configuration-authentication-cross-device](../configuration-authentication-cross-device/SKILL.md)
 to check explicit approval, matching-code/account display, navigation,
 cancellation and embedded-browser compatibility when customizing those pages.
+Read [cross-device presentation](references/cross-device.md) for template hooks,
+clipboard feedback, keyboard focus, responsive layout and Caddy browser evidence.
 
 ## Refresh-Aware Custom Templates
 
@@ -145,7 +157,7 @@ for Web Locks, pending-state recovery, top-level navigation and Caddy TLS tests.
 
 ## Languages
 
-Use `language <id>` inside the `ui` block for portal localization:
+Use one `language <code-or-English-name>` value per line in the `ui` block:
 
 ```caddyfile
 ui {
@@ -153,10 +165,17 @@ ui {
 }
 ```
 
-The supported language set and message keys come from the selected module
-translation data, especially `pkg/translate/data/messages.json`. Check that
-file when validating whether a language or message is available; do not infer
-support from screenshots alone.
+Omission or an exact empty value selects English. Codes and English language
+names are trimmed and case-insensitive at portal construction; adaptation
+preserves the literal value. Repeated declarations on separate lines use the
+last value. Extra arguments are rejected. Unsupported values fail construction;
+there is no request-specific `Accept-Language` negotiation or runtime placeholder
+resolution for this field.
+
+Read [localization](references/localization.md) for the supported languages,
+portal/OP propagation, escaped template and script messages, RTL behavior,
+custom-template limits and Caddy acceptance. Check the selected module's
+`pkg/translate/language.go` and `data/messages.json` when changing that contract.
 
 ## Client Integration Patterns
 

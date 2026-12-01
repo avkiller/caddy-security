@@ -268,7 +268,7 @@ func TestCaddyfileOAuthApplicationBlockBoundaries(t *testing.T) {
 }
 
 func TestCaddyfileOAuthApplicationEnclosingBlock(t *testing.T) {
-	// Quoted braces are literal arguments in Caddy v2.11.7. Omit an owned
+	// Quoted braces are literal arguments in Caddy. Omit an owned
 	// closing brace so the test reaches a real incomplete declaration, rather
 	// than depending on the outer Caddy global block's EOF handling.
 	for _, field := range []string{"client_id", "client_name"} {
@@ -321,10 +321,10 @@ func TestCaddyfileOAuthApplicationHeaderErrors(t *testing.T) {
 	// Exercise the global dispatcher as well as the application parser: grouped
 	// headers must not fall through to errors that echo a misplaced credential.
 	for _, tc := range []struct{ name, declaration, want string }{
-		{"missing kind", "oauth\n", "expected oauth application, oauth registration store, or oauth identity provider header"},
-		{"grouped kind and nickname", `oauth "application web" ` + applicationTestSecret + " {\n}\n", "expected oauth application, oauth registration store, or oauth identity provider header"},
+		{"missing kind", "oauth\n", "expected oauth application, oauth registration store, oauth login store, or oauth identity provider header"},
+		{"grouped kind and nickname", `oauth "application web" ` + applicationTestSecret + " {\n}\n", "expected oauth application, oauth registration store, oauth login store, or oauth identity provider header"},
 		{"grouped header", `"oauth application ` + applicationTestSecret + `" web {` + "\n}\n", "unsupported security directive"},
-		{"grouped kind and secret", `oauth "application ` + applicationTestSecret + `" {` + "\n}\n", "expected oauth application, oauth registration store, or oauth identity provider header"},
+		{"grouped kind and secret", `oauth "application ` + applicationTestSecret + `" {` + "\n}\n", "expected oauth application, oauth registration store, oauth login store, or oauth identity provider header"},
 		{"extra argument", "oauth application web " + applicationTestSecret + " {\n}\n", "header with one nickname"},
 		{"empty block", "oauth application web {\n}\n", "explicit or persisted client_id"},
 		{"missing block", "oauth application web\n", "requires a block"},

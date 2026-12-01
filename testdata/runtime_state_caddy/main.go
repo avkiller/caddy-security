@@ -13,7 +13,7 @@
 // limitations under the License.
 
 // This executable runs Caddy's real command and production modules. Its only
-// fixture addition installs an isolated TLS root pool before any networking.
+// fixture additions select companions and install an isolated TLS root pool.
 package main
 
 import (
@@ -24,6 +24,9 @@ import (
 	caddycmd "github.com/caddyserver/caddy/v2/cmd"
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
 	_ "github.com/greenpau/caddy-security"
+	_ "github.com/greenpau/caddy-security/plugins/claims-enrichment-static"
+	_ "github.com/greenpau/caddy-security/plugins/cryptographic-signing-rsapss"
+	_ "github.com/greenpau/caddy-security/plugins/external-authorization-httpjson"
 	_ "github.com/greenpau/caddy-trace"
 )
 

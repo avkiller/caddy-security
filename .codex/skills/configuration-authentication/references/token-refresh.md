@@ -3,12 +3,14 @@
 ## Contents
 
 - [Configuration](#configuration)
+- [Provider snapshot renewal](#provider-snapshot-renewal)
 - [Lifetime interaction](#lifetime-interaction)
 - [Body transport](#body-transport)
 - [Session and rotation limits](#session-and-rotation-limits)
 - [Mounts and cookies](#mounts-and-cookies)
 - [Placeholders and JSON](#placeholders-and-json)
 - [Runtime ownership](#runtime-ownership)
+- [Storage backend boundary](#storage-backend-boundary)
 - [Validation](#validation)
 
 ## Configuration
@@ -30,10 +32,21 @@ authentication portal myportal {
 
 This enables portal refresh for the two named realms. `guestsdb` may still
 provide ordinary access-only login. Each selected realm must identify exactly
-one attached local store and no upstream identity provider. Missing, ambiguous,
-unattached, LDAP, OAuth, and SAML realms cannot participate. Never default the
-refresh realm list to all portal backends. API-key and native-client distinctions
-are runtime authentication/transport contracts, not identity-store capabilities.
+one supported attached source. Missing, ambiguous, unattached, LDAP and SAML
+realms cannot participate. Never default the refresh realm list to all portal
+backends. API-key and native-client distinctions are runtime
+authentication/transport contracts, not identity-store capabilities.
+
+The shared parser additionally accepts
+`provider revalidation REALM snapshot`, once per distinct OAuth/OIDC realm also
+listed in `realms`. The provider's identity-token cookie must be disabled.
+Omission does not opt a provider into renewal. Snapshot renewal reuses captured
+upstream identity, rechecks current local attachment and portal policy, and
+does not redeem upstream refresh tokens or observe upstream logout, disablement
+or role changes. Only a fresh upstream login observes those changes; choose a
+bounded absolute lifetime accordingly. Modes `userinfo` and `refresh_token`
+are unsupported. See [provider snapshot renewal](#provider-snapshot-renewal)
+for identity, transport and restart requirements.
 
 `caddyfile_authn_token_refresh.go` forwards encoded body statements to
 `pkg/authn/token_refresh/parser.NewTokenRefreshConfigFromDirectives` from the
@@ -49,7 +62,9 @@ transport, two eligible local realms, an unselected realm and combined OP use.
 | Setting | Arguments | Enabled default |
 | --- | --- | --- |
 | `enabled` / `disabled` | None; mutually exclusive | Enabled when block exists |
+| `store` | One named refresh backend; requires enabled refresh and root state | Owned memory store |
 | `realms` | One or more realm names | Required |
+| `provider revalidation` | One selected OAuth/OIDC realm and `snapshot`; repeat for distinct realms | No provider mode |
 | `public origin` | One canonical HTTPS origin, without path | Required |
 | `base path` | One clean absolute mount; `/` for root | Required |
 | `cookie name` | One complete cookie name | Inherit shared refresh name |
@@ -67,13 +82,65 @@ at 30 days. Access issuance is additionally capped by the actual signing key's
 lifetime. Durations do not accept suffixes such as `5m`.
 
 Keywords occupy separate tokens. No underscore aliases or `true`/`false`/`0`/`1`
-state arguments exist. Each setting occurs once, including through imports;
+state arguments exist. Except for distinct provider revalidation realms, each
+setting occurs once, including through imports;
 repeating even identical values fails. Reject duplicate blocks, extra header
 values, nested blocks, unknown fields, missing/empty arguments and integer
 overflow. Lists belong on one line. A missing block stays nil and access-only;
 an empty block is invalid. A standalone `disabled` opts out, with no required
 origin, mount or realms; its explicit settings still require valid grammar.
-There are no distributed-store directives.
+An explicit `store` with disabled refresh is invalid. The selected
+backend’s deployment boundary is documented by its provider.
+
+## Provider Snapshot Renewal
+
+Select the provider realm explicitly in both statements:
+
+```caddyfile
+token refresh {
+    realms corporate
+    provider revalidation corporate snapshot
+    public origin https://auth.example.com
+    base path /auth
+}
+```
+
+The portal must enable exactly one OAuth/OIDC provider with realm `corporate`;
+its identity-token cookie must be disabled. A local store is not a provider,
+and LDAP/SAML cannot use snapshot mode. The callback uses the provider's configured upstream validation before a family
+can be issued; keep nonce, PKCE and signature verification enabled. Snapshot mode
+does not override weakened provider settings. An
+access JWT or provider-supplied session claim cannot establish that evidence.
+
+Renewal preserves the captured upstream subject and claims, original
+`auth_time`, actual login methods and family SID. The signed `id` identifies
+the attached local account, distinct from the provider subject and family SID.
+Provider-supplied authentication methods, timestamps, session identifiers and
+credentials are not local proof. Protocol credentials are removed recursively
+from the bounded snapshot; no upstream refresh credential is retained for reuse.
+
+Current local attachment and portal transforms are checked on every exchange.
+Supported role, disablement, session or required-factor mutations invalidate
+older proof: the old family is denied, and fresh login is required. Fresh login
+uses the current local roles and factor requirements. Upstream AMR alone cannot
+satisfy a local challenge. Renewal can also fail when current request-dependent
+portal policy differs from callback policy. External identity does not become
+local profile or downstream OP authority merely by obtaining refresh cookies.
+
+Provider callbacks issue cookie-transport families. Enabling body transport for
+local native clients does not change external callbacks; copying a refresh
+cookie into a native request fails. Replay, logout, deadlines and fresh-login
+replacement use the same family lifecycle as local refresh. Stateless access
+JWTs retain their own expiration and authorization behavior after family logout.
+
+To retain a provider family across a complete Caddy stop/start, enable root
+[state](../../configuration-state/SKILL.md), select an explicit file-backed local
+attachment with `attach to local identity store NAME`, and preserve that database
+and the same effective security configuration. Root snapshots alone cannot
+restore implicit provider-private memory identities. Accepted configuration
+changes retire prior authority; restoring the earlier configuration does not
+revive families in the same observed state history. Restart renewal makes no
+upstream token/userinfo call; normal startup discovery and JWKS loading remain.
 
 ## Lifetime Interaction
 
@@ -120,8 +187,11 @@ for request details.
 
 ## Session and Rotation Limits
 
-`max sessions` counts live refresh families in one portal's refresh store,
-shared across its selected realms and both transports. A family is one login
+`max sessions` counts live refresh families across selected realms and both
+transports. Omitted storage uses one portal's owned memory store. A selected
+SQLite backend applies its limits across the whole file, including other
+portals and namespaces; every selecting portal must use the backend's exact
+`max sessions` and `max rotations` values. A family is one login
 session and all credentials produced by rotating it. Multiple independent
 logins by the same user can consume multiple slots; tabs sharing one family do
 not consume extra slots merely by opening. This is neither a per-user quota nor
@@ -132,8 +202,9 @@ live family. Expired families are reclaimed opportunistically during admission;
 revocation removes a family and its credential history. A fresh browser login that
 presents an existing family with the same portal/origin/mount/transport binding
 can replace it atomically, including at capacity. Failed admission preserves
-existing live families. Separate portal runtimes have separate limits. Without
-the root `state` block, runtime replacement or restart discards their stores and
+existing live families. Omitted storage gives separate portal runtimes separate
+limits. Without the root `state` block, runtime replacement or restart discards
+those memory stores and
 requires login again. With persistence enabled, completed families and their
 deadlines survive a complete stop/start with the same storage and configuration;
 overlapping persistent reload is rejected. See [runtime ownership](#runtime-ownership).
@@ -149,7 +220,7 @@ older credential revokes its current descendant. Removing that history while
 leaving the family alive would lose replay detection. Together the two limits
 bound retained credential hashes to `max sessions * (max rotations + 1)`, plus
 session metadata. This is an entry-count bound, not an exact byte budget; raising
-both limits raises potential memory use. Zero restores the documented defaults
+both limits raises potential storage use. Zero restores the documented defaults
 and cannot disable either bound.
 
 ## Mounts and Cookies
@@ -170,16 +241,16 @@ Mount the portal without stripping its prefix:
 auth.example.com {
     @portal path /auth /auth/*
     route @portal {
-        authenticate with myportal
+        authenticate with myportal at /auth
     }
 }
 ```
 
-For root mounting, use `base path /` and serve `authenticate with myportal` at
-the site's root. The configured HTTPS public origin must match the request's
+For root mounting, use `base path /` and serve
+`authenticate with myportal at /` at the site's root. The configured HTTPS public origin must match the request's
 actual origin, including any nondefault port. A mount/origin mismatch fails
 refresh login and requests; Caddy cannot infer an intended public origin from
-an untrusted request. Preserve the original URL through `Portal.ServeHTTP`,
+an untrusted request. Preserve the original URL through the portal handler,
 including refresh endpoints before ordinary access-token gating. Do not use
 `handle_path` to strip the mount or mint authentication evidence in middleware.
 
@@ -210,8 +281,8 @@ Caddy's `{$ENV}` substitution runs during adaptation. Bodies containing runtime
 `{env.*}` or `secrets:<manager>:<key>` values are preserved, keyed by portal name,
 in `App.PortalTokenRefreshDirectives` / `portal_token_refresh_directives`.
 Keep the complete app snapshot when saving adapted JSON. Provisioning resolves
-each argument once and then calls the shared parser before portal validation.
-Numeric and state placeholders are supported. A replacement remains one argument;
+each value once and then calls the shared parser before portal validation.
+Keep directive keywords literal; numeric and state values are supported. A replacement remains one argument;
 it cannot inject a realm list or another setting. Empty replacements fail.
 Deferred semantic/duplicate-setting errors are rejected during provisioning.
 When refresh is deferred, retain the complete cookie snapshot too, even without
@@ -219,8 +290,14 @@ cookie placeholders. Resolve refresh before parsing that snapshot so collisions
 are checked against the effective cookie names, independent of directive order.
 
 Literal blocks adapt directly to `config.authentication_portals[].refresh_tokens`.
-Native JSON retains that typed form; origin, base path, cookie name and individual
-realm strings support runtime replacement. JSON booleans/numbers retain their
+Native JSON retains that typed form; `store`, origin, base path, cookie name and individual
+realm strings and each `provider_revalidation` entry's `realm` and `mode` support
+runtime replacement. When enabled, the resolved mode must still be exactly
+`snapshot`; realm collisions after resolution fail validation. Disabled native
+settings retain ignored semantics except that a nonempty store selection requires
+enabled refresh. A nonempty selector resolving to empty fails; it cannot opt into
+memory implicitly. Backend module fields remain literal. Deferred statements
+still require valid grammar. JSON booleans/numbers retain their
 types: the readable state grammar is specific to the Caddyfile block.
 A portal cannot supply both a typed refresh config and deferred refresh body.
 Unknown/duplicate snapshot targets, malformed statements and null/empty bodies
@@ -229,10 +306,12 @@ or expand substituted values twice.
 
 ## Runtime Ownership
 
-AuthCrunch owns the bounded session/rotation store, credential hashing,
+AuthCrunch owns the bounded session/rotation engine, credential hashing,
 local password/MFA evidence, signing, fresh identity checks, replay revocation,
 and cookie responses. Caddy configures the portal and owns admission/draining
-around the shared AuthCrunch runtime.
+around the shared AuthCrunch runtime. For selected backends, Caddy owns the
+opened handle; the root borrows it and activates immutable generation views.
+Cleanup drains requests, closes the root, then closes each acquired backend.
 
 Without a root `state` block, refresh state is volatile and does not survive
 runtime replacement or restart. Use
@@ -247,20 +326,52 @@ follow the state skill's binding and recovery rules.
 A new independent login at capacity returns 503. Exhausting a family's rotation
 limit revokes that family and reclaims capacity. Replaying a spent refresh token
 revokes the whole family. Serialize rotations and do not automatically retry an
-ambiguous refresh response. API-key, Basic, upstream OAuth/OIDC/SAML, and LDAP
-logins remain access-only; native body credentials require explicit opt-in.
+ambiguous refresh response. API-key, Basic, SAML, LDAP and unselected upstream
+OAuth/OIDC logins remain access-only; native body credentials require explicit
+opt-in. Provider snapshot callbacks issue browser cookies, not native body
+refresh credentials.
 
 For browser continuation, Web Locks/storage coordination, SID preconditions,
 GET confirmation and POST logout, use the
 [browser HTTP/UI contract](../../authentication-portal-api/references/browser-refresh.md).
 
+## Storage Backend Boundary
+
+Use `store NAME` to select a declared `security.refresh_stores` module. The registered backend validates the
+complete body of `token refresh store DRIVER NAME`. The root accepts copied descriptors and
+borrowed managed stores; each selected portal receives one immutable view only
+after persistent configuration state establishes its namespace and generation.
+There is no second Caddy refresh manager or duplicate issuance implementation.
+
+Omission retains the existing owned memory store and optional root snapshot
+persistence. Named backend storage requires root persistence for identity and key
+continuity and exclusive ownership. Families and replay history stay in
+the selected backend. OAuth pending-login storage remains independent.
+Read [named refresh storage](refresh-storage.md) for declaration syntax, limits,
+physical file isolation, migration, ownership and uncertain-commit recovery.
+
 ## Validation
+
+- `app_refresh_store_lifecycle_test.go` and `app_refresh_store_storage_test.go`
+  cover immutable factories, live bindings, partial cleanup and namespace
+  admission. `testcase_refresh_store_selection.*` verifies host resolution.
+  The [SQLite companion](https://github.com/greenpau/caddy-security-sqlite/blob/main/DEVELOPER.md) owns SQLite adapter and restart tests.
 
 - `caddyfile_authn_token_refresh_test.go`: all fields, defaults/disabled behavior,
   malformed grammar, duplicate/import boundaries, environment and secret
   replacements, saved app snapshots and native JSON restoration; cookie overrides
   before collision validation, including reused names, duplicate rejection and
   exact shared-cookie argument preservation through literals and replacements.
+- `caddyfile_authn_token_refresh_provider_test.go` and
+  `app_token_refresh_provider_test.go`: provider selection, native/deferred realm
+  and mode resolution, exact argument preservation, runtime eligibility and
+  immutable immediate/persistent app configuration.
+- `TestCaddyProviderRefreshE2E`: actual OAuth callback and cookie renewal,
+  captured upstream claims without token/userinfo requests, current local proof
+  and request policy, replay, logout, deadlines and transport/authority limits.
+  `TestCaddyRuntimeStateE2E/provider_snapshot` adds durable attachment, replay and
+  logout across fresh processes, changed/restored configuration retirement, and
+  rejection when only an implicit memory identity was available.
 - `testcase_authenticate_with_token_refresh.*`: registered Caddy adaptation and
   runtime-resolution fixtures, including zero defaults and deferred values.
 - `TestCaddyTokenRefreshE2E` in `token_refresh_e2e_test.go`: actual verified Caddy
@@ -281,13 +392,18 @@ GET confirmation and POST logout, use the
   across restart, and durable logout. The state skill owns its process, storage
   and reload checks; the ordinary refresh suites above qualify volatile behavior.
 
-Run the focused group and broader repository validation from this checkout:
+Select tests for the changed refresh contracts from this inventory. For portal
+refresh grammar and issuance changes, the relevant unit and Caddy E2E group is:
 
 ```sh
-go test -mod=readonly -race -count=1 -run 'TestPortalTokenRefresh|TestCaddyTokenRefreshE2E|TestCaddyOIDCProviderE2E|TestCaddyfileAdaptAuthenticationToJSON|TestResolveRuntimeAppConfig' .
-make test
-make build
+go test -mod=readonly -race -count=1 -run '^TestPortalTokenRefresh|^TestCaddyTokenRefreshE2E$' .
 ```
+
+Add only affected adaptation and resolution subtests when configuration changes;
+select OIDC, persistence or browser journeys when those interactions change.
+Build a standalone command only when the selected flow requires it. Follow
+[change-based test selection](../../testing-and-ci/SKILL.md#select-tests-from-the-change)
+without an automatic full-suite follow-up.
 
 Upstream sources and its refresh-token-implementation skill are read-only
 references. Do not run sibling tests or change sibling files to validate this

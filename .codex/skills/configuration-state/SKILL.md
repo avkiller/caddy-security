@@ -57,7 +57,7 @@ are constructed by `App.Start`, not `Provision`, so adaptation and validation
 do not initialize keys or state files. Route provisioning validates declared
 names; admission stays closed until `NewServer` succeeds.
 
-Caddy v2.11.7 provisions and starts a replacement before retiring the old app.
+Caddy provisions and starts a replacement before retiring the old app.
 There is no atomic drain/construct/rollback facility. A candidate persistent
 app checks Caddy's active app during provisioning and rejects replacement of a
 live persistent runtime before candidate HTTP routes start. This deliberately
@@ -71,15 +71,51 @@ candidate never closes the serving root. Failed construction unwinds its own
 resources. Close neither flushes nor deletes committed data. Preserve handled
 503/protocol failures and never issue fallback credentials or retry rotations.
 
-Policy-only OAuth needs neither a placeholder portal nor a local database.
+Policy-only OAuth needs no placeholder portal. Volatile use needs no declared
+local database, but retaining completed sessions across restart also requires
+the provider to `attach to local identity store NAME` with a file-backed local
+store. Runtime state preserves that store's proof epoch; the provider's implicit
+private-memory attachment loses its identities at restart and cannot validate
+old session evidence.
 The [direct OAuth policy contract](../configuration-authorization/SKILL.md#direct-oauth-without-a-portal)
 owns those settings; mount callback/logout paths through the same policy.
 
+## Named refresh storage
+
+Read [Consul companions](references/consul-companions.md) for shared password
+accounts, application tickets and Consul-managed refresh families. Consul refresh
+retains the exclusive root-state requirement and per-root namespace in the linked
+contract; this module alone does not distribute portal sessions or sandboxes.
+
+
+A portal selecting [named refresh storage](../configuration-authentication/references/refresh-storage.md)
+must enable this root state block. The SQLite database supplies transactional
+families and spent history; root state supplies the stable namespace, changing
+configuration generation and other completed session/identity authority. Retain
+both through a complete stop/start. Selecting SQLite alone does not retain
+implicit provider-memory identities or downstream OP grants.
+
+Provisioning freezes declarations and checks known storage/key-reader namespaces;
+Start repeats those metadata checks before opening runtime handles. The root
+activates selected views only after complete configuration normalization and
+loaded trust admission. Same-generation restart preserves deadlines and replay
+history; changed generations retire that namespace across its portals and reclaim
+capacity. Complete feature removal/reintroduction also changes the durable epoch.
+A failed later activation cannot roll back an earlier database retirement: cold
+startup is not a transaction across all files. Failed candidates publish no root,
+close their app-owned handles after root disposal and require corrected fresh
+construction. Root/portals never close borrowed views or snapshot their families.
+
+Keep database files outside managed state/client-registration directories and
+separate from key readers and other backend files, including aliases/sidecars.
+Candidate removal does not discard the active graph's ownership until drain.
+See [operations](references/operations.md#named-refresh-database) for loss,
+uncertainty and backup boundaries.
+
 ## Validation
 
-The selected published go-authcrunch v1.3.4 supplies `Config.State` and both
-public parsers; no dependency replacement is needed. Recheck the selected module
-before changing the contract. Library tests alone do not certify this host.
+Check the selected module's public state and managed refresh APIs before
+changing this contract. Library tests alone do not certify this host.
 
 - `caddyfile_state_test.go`, `caddyfile_authz_oauth_test.go` and the
   `testcase_security_state` adaptation fixture cover grammar, exact paths,
@@ -102,6 +138,11 @@ before changing the contract. Library tests alone do not certify this host.
   failed persistence activation retaining the volatile deployment's routes and
   sessions remain separate phases. The snapshot-capacity fixture writes tens
   of MiB.
+
+Run the [SQLite companion’s](https://github.com/greenpau/caddy-security-sqlite/blob/main/DEVELOPER.md) TLS restart, renewal and replay tests
+when changing that adapter. Use the
+[managed refresh test map](../testing-and-ci/references/test-surfaces.md#selected-refresh-storage)
+for host lifecycle and storage admission coverage.
 
 When changing the state parser or runtime implementation, run focused
 unit/adaptation tests and

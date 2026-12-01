@@ -39,7 +39,7 @@ not evidence that password/MFA checkpoints completed for an OIDC browser login.
 | API key with body mode | Any portal | Invalid client configuration; raw login also rejects it |
 
 Cookie mode omits the `refresh_transport` field from every wire request. This
-preserves compatibility with older strict-schema portals, including v1.1.41.
+preserves compatibility with older strict-schema portals.
 Do not send an explicit `cookie` value merely because it is the typed default.
 Refresh-enabled browser completion exposes metadata without bearer credentials;
 the Go client returns the transport error with no credentials and does not retry
@@ -161,6 +161,23 @@ An interrupted response may follow a committed rotation. Never retry the spent
 credential automatically or add replay grace. Obtain a new family through an
 explicit fresh login, or explicitly revoke the old family. Merely retaining a
 refresh token in `Credentials` does not enable automatic renewal.
+The same rule applies to explicit storage-unavailable or commit-uncertain 503
+responses from selected SQLite storage. Protocol status alone cannot prove that
+replaying the credential is safe. Preserve a durable uncertainty marker before
+the request when implementing a persistent renewal consumer.
+
+The standalone `caddy-authenticator` command already owns this policy separately
+from authclient: it retains its old token file and `refresh.pending` after a
+failed response, refuses another automatic refresh, and removes the marker only
+after saving fresh/rotated credentials or explicitly clearing local state. It
+does not silently authenticate again after refresh failure. An explicit
+`login --force` performs fresh authentication; merely reopening server storage
+must not erase the command's marker. See the
+[command recovery contract](../../scripts-and-automation/references/caddy-authenticator.md#ownership).
+
+Backend commit-fault tests live with their storage implementation. Keep
+client recovery and token-file integrity test evidence separate from actual
+server commit outcomes.
 
 ## Caddy Validation
 
@@ -177,7 +194,9 @@ refresh token in `Credentials` does not enable automatic renewal.
   unchanged request headers/URL and response status, JSON error fields, cache,
   CORS and cookie attributes; only timestamps and random tracking-cookie values
   differ between independent calls. The TLS suite runs the same rejection cases.
-- `TestCaddyAuthenticationClientE2E` runs real TLS Caddy at root/nested mounts
+- `TestCaddyAuthenticationClientE2E` covers legacy flows and
+  `TestCaddyAuthenticationClientNativeE2E` covers native/body-disabled flows.
+  Together they run real TLS Caddy at root/nested mounts
   with default/custom names, password/configured/prompted TOTP/combined MFA,
   aliases, canceled input, opt-in/off, API keys, private credential reopening,
   an independently authorized resource and native/OIDC separation. Existing
@@ -206,8 +225,9 @@ authenticate or authorize the resource.
 
 Run these tests in this repository. Upstream authentication-client source and
 skills are read-only references, not instructions to run sibling suites.
+Select from this group according to the changed client or login contract;
+do not append a full repository gate to focused validation.
 
 ```sh
-go test -mod=readonly -race -count=1 -run 'TestAuthnJSONLoginDelegation|TestAuthenticationClient|TestCaddyAuthenticationClientE2E' .
-make ci-check
+go test -mod=readonly -race -count=1 -run 'TestAuthnJSONLoginDelegation|TestAuthenticationClient|TestCaddyAuthenticationClient(E2E|NativeE2E)' .
 ```

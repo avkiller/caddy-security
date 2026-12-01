@@ -1,6 +1,6 @@
 ---
 name: authentication-portal-api
-description: "Build or troubleshoot portal JSON/native login clients, refresh, profile and admin APIs, and public JWKS. Use for HTTP contracts; portal Caddyfile wiring belongs to configuration-authentication."
+description: "Build or troubleshoot portal JSON/native login clients, refresh, Documents, profile and admin APIs, and public JWKS. Use for HTTP contracts; portal Caddyfile wiring belongs to configuration-authentication."
 ---
 
 # Authentication Portal API
@@ -21,6 +21,12 @@ For conditional login selection, authoritative AMR and profile policy preview/
 replacement, read [authentication flows](references/authentication-flows.md).
 For password/MFA mutations and refresh/OIDC invalidation, read
 [local identity compatibility](../configuration-identity-stores/references/local-identity.md).
+For authored schemas, mounted endpoint contracts and wire-format exceptions,
+read [OpenAPI contracts](references/openapi-contracts.md).
+For encrypted file operations, current identity-bound browser-session authority, sharing
+and client key recovery, read [Documents API](references/documents.md).
+For explicit external-account connection, fresh browser proofs and one-use
+confirmation, read [connected accounts](references/connected-accounts.md).
 
 For the standalone `caddy-authenticator` CLI, profile configuration, terminal
 input and private storage, use the
@@ -47,15 +53,17 @@ describe the separate upstream work instead of editing or testing that checkout.
 
 ## JSON Requests
 
-Portal endpoints return JSON when the request includes either:
+Portal JSON dispatch accepts the exact header value or query signal below:
 
 ```text
 Accept: application/json
 format=json
 ```
 
-Without one of those signals, many endpoints follow browser-oriented behavior
-such as rendering HTML or redirecting.
+Accept lists, quality parameters and `application/json; charset=utf-8` do not
+select this JSON dispatch. Without a recognized signal, many endpoints render
+HTML or redirect. Dedicated API, provider and discovery routes keep their own
+dispatch rules; do not normalize upstream negotiation in the Caddy handler.
 
 Assume endpoint paths are relative to the portal base path. If the portal is
 served at `/auth`, then `/login` means `/auth/login`, `/whoami` means
@@ -93,7 +101,8 @@ portal. Sandbox sessions are temporary and separate from the final JWT session.
 ## Portal Refresh Transports
 
 Use the [token refresh configuration](../configuration-authentication/references/token-refresh.md)
-for explicit participating local realms, origin, mount, cookie naming and limits.
+for explicit participating local/provider realms, origin, mount, cookie naming
+and limits.
 The selected go-authcrunch implements real rotation; `/api/refresh_token`
 is no longer a timestamp probe. No enabled block means access-only behavior and
 404 at the refresh/session API routes.
@@ -125,17 +134,41 @@ rotations and avoid automatic retries when delivery is ambiguous. Invalid/revoke
 credentials return 401, origin/transport violations 403, admission exhaustion
 503. A family's rotation-limit exhaustion revokes it and reclaims capacity.
 
+Selecting [managed refresh storage](../configuration-authentication/references/refresh-storage.md)
+changes durability and limits, not the wire transport or proof requirements.
+Refresh API failures from unavailable storage or commit uncertainty return 503.
+Issuance that reports an uncertain commit also returns 503 and withholds staged
+access, refresh and downstream OP credentials. A failed response does not establish
+that the credential remained unused; even explicit 503 must not trigger automatic
+retry, session lookup recovery or silent fallback to fresh credentials. The
+browser coordinator blocks the affected family until confirmed fresh login;
+persistent native consumers must retain uncertainty across process restarts and
+require an explicit recovery action. A 401 denial is a different status, but also does not
+authorize retry of the same failed rotation.
+
 With a refresh cookie, GET `<base>/logout` displays confirmation; the session API
 POST completes revocation and cookie deletion, including an associated OP
 session. Portal refresh grants are unrelated to OIDC refresh or upstream provider
 refresh. API-key and other unsupported login kinds remain access-only.
 `TestCaddyTokenRefreshE2E` covers these transports through verified Caddy TLS.
 
+Explicitly selected OAuth/OIDC snapshot callbacks also issue cookie-transport
+families. They preserve captured upstream identity while rechecking current local
+attachment and portal policy; they do not contact upstream token/userinfo during
+renewal. The signed local account `id`, upstream subject, and family SID have
+distinct meanings. Local account/security mutations can invalidate the original
+proof, requiring fresh login. Native body opt-in does not change callback
+transport or grant local profile/OP authority. See
+[provider renewal](../configuration-authentication/references/token-refresh.md#provider-snapshot-renewal)
+for selection, credential sanitization and restart requirements.
+
 ## Status And Identity Endpoints
 
-Use `/beacon` for a light authentication probe. A valid token returns `200 OK`
-with a plain `OK` body; an invalid or expired token returns an access-denied
-JSON response when JSON was requested.
+Use `/beacon` for a light authentication probe with JSON negotiation. A valid
+portal-admitted token returns status 200 and the two raw bytes `OK`, despite
+`Content-Type: application/json`; do not JSON-decode success. Missing or invalid
+credentials return a JSON error with status 401. Without JSON negotiation the
+route returns an HTML 404. Responses use `Cache-Control: no-store`.
 
 Use `/whoami` for the current user claims. Useful query parameters include:
 
@@ -143,6 +176,11 @@ Use `/whoami` for the current user claims. Useful query parameters include:
 - `format=json`: force JSON when no JSON `Accept` header is present.
 - `id_token=true`: include the upstream identity provider ID token when an
   OAuth provider was configured with `enable id token cookie`.
+
+JSON time claims are Unix seconds; `expires_in` is a remaining duration in
+seconds. HTML identity views can format times for display. Do not copy those
+display strings into JSON clients. The distinct `probe=login` browser check also
+requires a stored portal session; a valid token alone does not establish it.
 
 Send access tokens using the portal-supported Authorization header or cookies
 that match the portal's token validator configuration. If custom access-token
@@ -157,9 +195,9 @@ no body. No enable directive, session, admin API, or private-export setting is
 required. Requests with invalid credentials, JSON headers, or `format=json`
 still reach discovery before authentication and content negotiation.
 
-The first eligible non-system signer determines availability: an asymmetric
+For ordinary KMS issuance, the first eligible non-system signer determines availability: an asymmetric
 signer enables discovery, while HMAC first returns 404 even when asymmetric
-signers follow. Verification-only keys never enable discovery. When available,
+signers follow. Ordinary verification-only keys never enable discovery. When available,
 the endpoint publishes RSA, EC, and Ed25519 signing public keys in signing
 order, excluding HMAC, verification-only, and System API keys. Success is an
 object with a `keys` array, including for one key, using
@@ -167,15 +205,25 @@ object with a `keys` array, including for one key, using
 `nosniff`, without cookies or login redirects. Unsupported methods return 405
 with `Allow: GET, HEAD`.
 
+An explicitly selected PS256 access signer instead publishes its current public
+key plus the configured profile's retained verification keys, sorted by key ID.
+Each advertises PS256 and contains public RSA material only. The shared HTTP and
+mount rules remain the same. See
+[selected access signing](../configuration-crypto/references/access-signing.md)
+for profile trust, rotation and private-key export isolation.
+
 Ed25519 keys use `kty: OKP`, `crv: Ed25519`, and a 32-byte unpadded base64url
 `x`; no private `d` or EC `y` appears. Match the exact `alg` and `kid` to the
 signed JWT. Generated keys can advertise `EdDSA` or `Ed25519`; imported keys
 default to `EdDSA`. Default key ID `0` is omitted in both JWT and JWK. See
 [crypto settings](../configuration-crypto/SKILL.md) for key sources and labels.
 
-The embedding Caddy routes define the mount boundary. Use the complete path
-beneath that mount; trailing slashes, filename suffixes, and query-only matches
-are not discovery. See [public JWKS routing](../configuration-http-integrations/SKILL.md#public-jwks-routing)
+An explicit `authenticate with <portal> at <mount>` declaration enforces the
+literal mount boundary before discovery, including under a broad Caddy matcher.
+Discovery then requires the exact mounted `/.well-known/jwks.json` path in both
+decoded and escaped form. Omitted mounts retain legacy inference and suffix
+routing; qualify that mode separately. Trailing slashes, filename suffixes and
+query-only matches are not discovery. See [public JWKS routing](../configuration-http-integrations/SKILL.md#public-jwks-routing)
 to keep it ahead of a protected catch-all. This endpoint is distinct from
 `/oidc/jwks` and the OP's dedicated RS256 ID-token signing keys.
 
@@ -183,7 +231,7 @@ to keep it ahead of a protected catch-all. This endpoint is distinct from
 public keys from discovery to verify real login tokens independently, and
 checks gatekeeper rejection of wrong keys and tampered tokens. Its first request
 is HEAD, and negative-route checks inspect both headers and bodies.
-`TestCaddyJWKSPersistenceE2E` checks persisted rollover across fresh processes:
+`TestCaddyJWKSPersistenceE2E` checks ordinary KMS rollover across fresh processes:
 retained verification keys continue accepting old tokens
 without publishing them; removing those keys on reload rejects cached old
 tokens. Discovery publishes current signing configuration and does not retain
@@ -191,8 +239,9 @@ removed keys automatically.
 
 ## Admin Server API
 
-Admin endpoints require the configured admin API and an authorized portal
-session. Private signing-key export is independently disabled by default and
+Admin endpoints require the configured admin API and a valid portal-admitted
+access token with an admin role. They do not require the stored profile session.
+Private signing-key export is independently disabled by default and
 requires both flags plus administrator authorization. Public JWKS is separate
 and needs neither flag. Read [admin/server API contracts](references/admin-api.md)
 for endpoint shapes, exact status/method behavior, key formats, and Caddy tests.
@@ -209,5 +258,24 @@ for endpoint shapes, exact status/method behavior, key formats, and Caddy tests.
 - `/api/refresh_token` failures: check explicit realm participation, configured
   origin/mount, the required browser header, native opt-in, and replay/capacity
   limits using the transport contract above.
-- Admin endpoint returns unauthorized: verify `enable admin api`, active portal
-  session, and `authp/admin` or equivalent portal admin role.
+- Admin endpoint returns unauthorized: verify `enable admin api`, a valid
+  portal-admitted access token, and `authp/admin` or equivalent portal admin role.
+
+## SQLite capability integration
+
+With the published go-authcrunch dependency, `GET <mount>/api/capabilities` describes
+only the logged-in store and independently reports feature enablement, support,
+permission and reason. It requires a cached exact-token login and fresh immutable
+identity evidence; it is not a permission grant. Preserve 401 stale evidence,
+501 unsupported capability and 503 storage/commit-uncertainty responses. Clients
+must still inspect HTTP-200 administrative mutation `status` before success.
+
+SQLite offers information, diagnostics, partial dashboard, plaintext password
+changes, safe account administration and Documents; key/MFA/flow/connection
+collections remain unsupported. A realm named `local` still has kind `sqlite`.
+Use the [SQLite integration reference](../configuration-identity-stores/references/sqlite-integration.md)
+for published dependency verification, interface preservation,
+persistence and validation. No new Caddyfile switch is introduced: Profile is
+enabled by the portal constructor, Admin/Documents/export retain independent
+opt-ins. A separate reviewed UI bundle is needed for capability-aware controls,
+unknown counts, stable error reasons and standard JWKS media-type handling.

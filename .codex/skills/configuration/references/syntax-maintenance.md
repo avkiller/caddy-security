@@ -28,6 +28,10 @@ Run from the caddy-security root:
 go list -m -json github.com/caddyserver/caddy/v2 github.com/greenpau/go-authcrunch
 ```
 
+Keep the Makefile’s `CADDY_VERSION` used by xcaddy aligned with the published
+Caddy version selected in `go.mod`. After a build, check the embedded Caddy
+and go-authcrunch versions with `go version -m bin/authcrunch`.
+
 Read `Version`, `Dir`, and any `Replace` entry, alongside `go.mod` and `go.work`
 when present. Source references to `pkg/...` below are relative to the selected
 go-authcrunch module. Read the sibling `../go-authcrunch` and its module skills
@@ -37,10 +41,11 @@ Never run sibling tests, modify its source/Git state, or generate files there.
 Follow the whole path: Caddy tokenization and header/block handling → local
 translation or raw encoding → upstream parser → shared dispatcher → typed
 validation → runtime consumer. A field can be recognized by one layer and
-rejected or deferred by the next. Record the layer and the selected version
-when documenting a restriction. Do not infer grammar from JSON fields alone.
+rejected or deferred by the next. Record the layer and selected version in the
+audit evidence under `tmp/`; keep skill guidance version-neutral. Do not infer
+grammar from JSON fields alone.
 
-Caddy v2.11.7 treats quoted braces as literal tokens. Qualify both sides of that
+Caddy treats quoted braces as literal tokens. Qualify both sides of that
 contract: preserve literal brace arguments and following declarations, while
 requiring unquoted block delimiters and rejecting missing owned closing braces.
 Direct dispenser tests and the public adapter exercise different boundaries;
@@ -55,28 +60,38 @@ change with the selected host parser.
 | Global `security` and child headers | `caddyfile.go`, `caddyfile_identity.go`, `caddyfile_user.go` | `Config.Add*` methods and `Config.Validate` |
 | Root diagnostic `logging` | `caddyfile_logging.go` | `pkg/logging/parser` → `Config.Logging`; `NewServer` filters components, not Caddy's separate authentication logger |
 | Root runtime `state` | `caddyfile_state.go`, `caddyfile_resolve.go` | `pkg/state/parser` → `Config.State`; initialization belongs to `NewServer` in `App.Start` |
-| HTTP `authenticate` / `authorize` | `plugin_authn.go`, `plugin_authz.go` | Caddy route matching; provisioned portal/policy |
+| HTTP `authenticate` / `authorize` | `plugin_authn.go`, `app_portal_mounts.go`, `plugin_authz.go` | Caddy route matching; optional literal `at <mount>` uses `pkg/portalpath.Validate` and `Portal.ServeHTTPAt`; omitted mounts retain inference |
 | Portal body and backend enablement | `caddyfile_authn.go`, `caddyfile_authn_misc.go` | `pkg/authn/config.go`, redirect validation, backend attachment |
 | Portal cookies | `caddyfile_authn_cookie.go` | `pkg/authn/cookie/parser`, `PortalConfig.ConfigureCookies` |
-| Portal token refresh | `caddyfile_authn_token_refresh.go`, `caddyfile_resolve_token_refresh.go` | `pkg/authn/token_refresh/parser` → `authn.TokenRefreshConfig`; attach before validation, then library cookie factory and local-realm checks |
+| Named refresh storage | `caddyfile_refresh_store.go`, `app_refresh_stores.go` | Named host header and selected driver’s complete-body parser; frozen factory and core `ExternalStoreConfig`/`ManagedStore` binding |
+| Portal token refresh | `caddyfile_authn_token_refresh.go`, `caddyfile_resolve_token_refresh.go` | `pkg/authn/token_refresh/parser` → `authn.TokenRefreshConfig`; attach before validation, then library cookie factory and selected local/provider-realm checks |
 | Portal admin API and private-key export | `caddyfile_authn_admin_api.go` | `pkg/authn/admin_api/parser`, `PortalConfig.ConfigureAdminAPI` |
+| Portal Documents API | `caddyfile_authn_documents.go`, `caddyfile_resolve_documents.go` | `pkg/authn/documents/parser.NewDocumentsAPIConfigFromDirectives` → `PortalConfig.ConfigureDocumentsAPI`; flat enable/storage/limit statements, deferred values before validation, independent API flags; see [Documents configuration](../../configuration-authentication/references/documents.md) for realm, mount and storage boundaries |
 | Portal UI | `caddyfile_authn_ui.go` | `pkg/authn/ui`, `pkg/translate`, portal asset/template loading |
 | User transforms | `caddyfile_authn_transform.go` | `pkg/authn/transformer/parser`, `pkg/authchal/parser`, `pkg/acl`, transformer runtime |
+| Named access signers and consumer profiles | `caddyfile_access_signer.go`, `caddyfile_access_token_profile.go`, `caddyfile_resolve_access_tokens.go` | `plugins/cryptographic-signing/rsapss/parser` and `pkg/kms/parser`; host owns block/selection syntax and once-only deferred values, core owns strict profile semantics |
 | Portal/policy crypto | `caddyfile_authn_crypto.go`, `caddyfile_authz_crypto.go` | `pkg/kms/crypto_keystore_config.go`, `crypto_key_config.go`, `crypto_key.go` |
 | Policy ACL fields, rules and shortcuts | `caddyfile_authz_acl.go`, `caddyfile_authz_acl_shortcuts.go` | `pkg/acl/parser.NewACLFieldConfigFromDirectives` → one `PolicyConfig.ConfigureAccessListFields` call before rule compilation; `pkg/acl` conditions/actions |
+| Static claims enrichment | `caddyfile_authz_enrichment.go`, `plugins/claims-enrichment-static/plugin.go` | `pkg/authz/enrichment/parser`, `plugins/claims-enrichment/static/parser`; host checks source, contract, age and requested types |
+| HTTP JSON external authorization | `caddyfile_authz_external.go`, `plugins/external-authorization-httpjson/plugin.go` | `pkg/authz/external/parser`, `plugins/external-authorization/httpjson/parser`; host owns TLS files/transport and attaches `external.New` before publication |
 | Direct policy OAuth | `caddyfile_authz.go`, `plugin_authorization.go` | `pkg/authz/oauth/parser` → `PolicyConfig.ConfigureOAuth`; route handler preserves authorization, bypass and handled responses |
 | Policy options, bypass, headers, auth proxy | `caddyfile_authz_misc.go`, `caddyfile_authz_bypass.go`, `caddyfile_authz_inject.go` | `pkg/authz`, `pkg/authz/bypass`, `pkg/authz/injector`, `pkg/authproxy` |
+| External password identities | `caddyfile_identity_backend.go`, external companion | The registered driver owns the body of `identity store DRIVER NAME` and host wiring owns named portal injection |
+| SQLite ticket providers | `caddyfile_identity_backend.go`, external SQLite companion | The registered driver owns the `identity provider sqlite <name>` body and optional copied attachment |
+| External account attachments | `caddyfile_identity_attachment.go`, SAML/LDAP provider/store parsers, OAuth shared parser, registered ticket module | `pkg/identity/attachment/parser`; complete single `attach to local identity store <name>` clause, exact target and root-owned binding; [attached identities](../../configuration-identity-stores/references/connected-accounts.md) owns selection and continuity |
 | Local/LDAP stores and static users | `caddyfile_identity_store.go` | `pkg/ids/config.go`, `pkg/ids/local`, `pkg/ids/ldap`, `pkg/authn/icons` |
 | Upstream OAuth | `caddyfile_identity_provider_oauth.go` | `pkg/idp/parser/oauth.go` → `pkg/idp/oauth/parser` → shared `pkg/idp/config.go`; runtime `pkg/idp/oauth` |
+| OAuth pending-login storage | `caddyfile_oauth_login_store.go` and the selected driver | The host owns exact named headers and the OAuth provider parser owns `login store NAME namespace NAMESPACE` |
 | Named OAuth applications | `caddyfile_oauth_application.go`, collected first in `caddyfile.go` | `pkg/oidc/parser/application.go`, `client.go` → `Config.AddOAuthApplication`; explicit or stored credentials, repeatable single-value `redirect_uri`, no generation during adaptation |
 | `oauth registration store` | `caddyfile_oauth_registration_store.go`, `oauth_registration_config.go`, `command_provision.go` | Host-owned immutable revisions, `pkg/oidc/provisioning.go` only on explicit creation |
 | Portal OIDC provider | `caddyfile_authn_oidc.go`, `caddyfile_authn.go`, `oidc_config.go` | `Config.ConfigureOIDCProvider` → `pkg/oidc/parser/provider.go` → `PortalConfig.ConfigureOIDCProvider`; collect all applications first, attach before portal validation, reject overlapping issuer mounts across portals |
 | Upstream SAML | `caddyfile_identity_provider.go` | `pkg/idp/config.go`, `pkg/idp/saml` |
 | SSO apps | `caddyfile_sso_provider.go` | `pkg/sso` |
+| SQLite credential authenticators | `caddyfile_credential_authenticator.go`, external SQLite companion | Caddy dispatches `credential authenticator DRIVER NAME`; the driver owns the body. Policies bind exact names and realms |
 | Credentials | `caddyfile_credentials.go` | `pkg/credentials` |
-| Messaging | `caddyfile_messaging.go` | `pkg/messaging/email_provider.go`, `file_provider.go` |
-| User registration | `caddyfile_user_registration.go` | `pkg/registry/local_user_registry.go`, domain rules |
-| Secrets manager body | `caddyfile_secrets.go` | Registered external `security.secrets.<module>` parser |
+| Messaging | `caddyfile_messaging.go`, `caddyfile_messaging_backend.go` | Built-in email and file parsers; external delivery drivers own their flat block syntax |
+| User registration | `caddyfile_user_registration.go`, `caddyfile_registration_workflow.go` | Core owns the legacy local policy, and the registered driver owns its block. Portal selection maps to `PortalConfig.UserRegistries` |
+| Secrets manager body | `caddyfile_secrets.go` | The registered `security.secrets.<module>` parser owns its block |
 | Runtime placeholders | `caddyfile_resolve.go`, `app_config.go`, deferred cookie collection | Selected typed validators and raw instruction parsers; see the runtime-resolution skill |
 
 ## Inventory and Update
@@ -102,8 +117,8 @@ change with the selected host parser.
    reference. Apply the [parser documentation guidance](../../coding-directives/SKILL.md#caddyfile-parsers)
    to explain operational meaning, defaults, scope, interactions and reasoning
    beside the grammar; verify those claims against the runtime consumer.
-   Keep recognized-but-restricted forms visible, with the rejecting
-   layer and version. Keep unsupported typed-only fields distinct from usable
+   Keep recognized-but-restricted forms visible, identifying the rejecting
+   layer; retain version details in the audit evidence. Keep unsupported typed-only fields distinct from usable
    Caddy syntax; never filter them away to make validation pass.
 5. Use required `<value>` / `<a|b>`, optional `[value]`, and repetition `...`
    consistently. Multiword argument values need quoting; multiword keywords
@@ -157,6 +172,8 @@ Known fixture outcomes: `testcase_authorize_acl_fields_duplicate`,
 `testcase_authenticate_with_argon2_malformed`,
 `testcase_authenticate_malformed`,
 `testcase_authenticate_with_admin_api_malformed`,
+`testcase_authenticate_with_documents_block`,
+`testcase_authenticate_with_documents_duplicate`,
 `testcase_authenticate_with_token_refresh_cookie_whitespace`,
 `testcase_authenticate_with_oauth_icon_malformed`, and
 `testcase_authenticate_with_redirect_trust_malformed`,
@@ -171,8 +188,8 @@ Known fixture outcomes: `testcase_authorize_acl_fields_duplicate`,
 `testcase_security_with_secrets` requires an external module absent from the
 normal test binary; `testcase_authenticate_malformed_replacement` adapts but
 fails runtime resolution. `testcase_authenticate_with_match_any_refresh` and
-`testcase_authenticate_with_match_any_system` adapt and resolve with selected
-v1.3.11; the library now evaluates unconditional rules without timestamps.
+`testcase_authenticate_with_match_any_system` adapt and resolve; the library
+evaluates unconditional rules without timestamps.
 Check test registrations if these outcomes change.
 `testcase_security_oauth_registration_store` needs
 `SECURITY_TEST_REGISTRATION_PATH` set to an isolated private store containing
@@ -189,9 +206,7 @@ restrictions without claiming that parsing tests prove runtime behavior.
 
 ## Known Boundaries
 
-Recheck these against the selected implementation when dependencies change.
-The original inventory used published v1.3.3; changed boundaries are qualified
-against the selected version below. Use the
+Recheck these against the selected implementation when dependencies change. Use the
 [dependency compatibility map](authcrunch-compatibility.md) for changed surfaces
 and their Caddy validation:
 
@@ -214,23 +229,34 @@ and their Caddy validation:
   Bare ordinary `match` retains historical exact spelling in JSON. Static
   local users expose repeated `auth challenges <rule body>`. Both surfaces
   reject unsupported email checkpoints; neither setting enrolls credentials.
-- Selected v1.3.11 supports `match any` transforms with refresh, OIDC and System
+- The selected runtime supports `match any` transforms with refresh, OIDC and System
   API keys: unconditional evaluation no longer requires timestamps. Keep the
   positive policy/claims and unsatisfied-factor regressions in the Caddy suite.
 - `{claims.*}` placeholders survive Caddy resolution only in transform
   arguments. Resolved transforms are compiled again, including native JSON.
 - Portal `ui logo url` / `logo description` are valid; JSON field spellings
-  `logo_url` / `logo_description` are not UI directives. Registration attaches
-  through the global registry's identity store, not `enable user registration`.
+  `logo_url` / `logo_description` are not UI directives. Portal
+  `enable user registration <name> [<name>...]` selects global registries;
+  external workflows require this explicit selection and an attached
+  target identity store. Legacy registries retain automatic eligible-store
+  attachment when no selection is present.
+- Documents uses flat portal statements, not a nested `documents api` block.
+  Omitted, disabled and storage-only settings do not enable the API or open its
+  database. Disabled input still obeys directive syntax and duplicate checks;
+  enabled storage additionally validates realms, permanent origin/mount binding
+  and quotas. Runtime-backed collections resolve before shared validation.
+  Parsing success alone does not establish current local browser-session
+  authority, private filesystem readiness or ciphertext ownership; those use
+  the [Documents API contract](../../authentication-portal-api/references/documents.md)
+  and its actual Caddy acceptance.
 - Messaging file providers use `root_dir` and require `sender`. Registration
   `admin email` (alias `admin emails`) takes exactly one address per line;
   repeating it replaces the prior address. SSO apps require `cert`, a private
   key, and a supported driver at validation; Caddy requires a location even
   for disabled SSO definitions.
 
-The v1.2.4 → v1.2.5 source comparison leaves delegated Caddyfile grammar,
-authclient, refresh and OIDC implementations unchanged. It changes authorization
-path interpretation and token path wildcard matching. Follow
+Authorization path interpretation and token path wildcard matching are runtime
+contracts independent of delegated Caddyfile grammar. Follow
 [authorization path behavior](../../configuration-authorization/SKILL.md#policy-options)
 and its provider/TLS regressions when upgrading: successful adaptation alone
 cannot establish the stricter request-time authorization contract.

@@ -1,13 +1,14 @@
 ---
 name: configuration-oauth-providers
-description: "Configure external OAuth/OIDC login providers, credentials, scopes, issuer/audience trust, JWKS, PKCE, and portal enablement. Named relying-party registrations and portal OPs belong to OAuth applications."
+description: "Configure external OAuth/OIDC login providers, credentials, scopes, issuer/audience trust, JWKS, PKCE, portal enablement, and named pending-login storage. Named relying-party registrations and portal OPs belong to OAuth applications."
 ---
 
 # Configuration OAuth Providers
 
 ## Purpose
 
-Use this skill to configure `oauth identity provider <name>` blocks. The
+Use this skill to configure `oauth identity provider <name>` and named
+`oauth login store` blocks. The
 Caddyfile syntax is authoritative in `caddyfile_identity.go` and
 `caddyfile_identity_provider_oauth.go`; it delegates to the shared upstream
 OAuth parser. The provisioning behavior is authoritative in
@@ -22,11 +23,26 @@ but SAML uses the local `go-authcrunch/pkg/idp/saml` implementation.
 
 Read [shared parsing, grammar compatibility, and trust](references/shared-parser.md)
 when changing OAuth directives, issuer/audience, keys, or parser validation.
+Use [shared pending-login storage](references/shared-login-storage.md) for named
+`oauth login store` declarations, provider namespaces, backend capacity, runtime
+ownership and callbacks completed by another Caddy process. Use the
+[Consul adapter](references/consul-login-storage.md) for multi-host pending
+transactions through Caddy's configured `pteich/caddy-tlsconsul` storage.
 
 The [qualified operator examples](../configuration/references/operator-examples.md)
 include an actual TLS journey using explicit issuer/access-token audience and
-static Ed25519 keys. Upstream login does not create downstream OP or local
-portal-refresh authority.
+static Ed25519 keys. Upstream login does not create downstream OP authority.
+For explicitly selected provider snapshot renewal, see the
+[refresh contract](../configuration-authentication/references/token-refresh.md#provider-snapshot-renewal).
+It reuses captured upstream identity and checks current local attachment/policy;
+it does not query upstream revocation or exchange upstream refresh credentials.
+Durable renewal requires root state and explicit file-backed local attachment.
+Identity-token cookies must be disabled; the callback family uses cookies even
+when native body refresh is enabled for local login.
+It also automatically attaches external identities to a private memory store
+unless a concrete local store is selected. See the
+[current integration boundaries](../configuration/references/authcrunch-compatibility.md#current-integration-boundaries)
+before treating shared-parser support as completed host feature qualification.
 
 Use `assets/config/home.Caddyfile` as the nearest repository example for Azure,
 GitHub, and LinkedIn OAuth providers.
@@ -134,10 +150,11 @@ When `scopes` is omitted, authcrunch defaults by driver:
 
 ## GitHub identity claims
 
-With go-authcrunch v1.3.8, authenticated GitHub `/user` IDs also appear as the
+Authenticated GitHub `/user` IDs also appear as the
 lossless string claim `github_id`. Numeric `metadata.id` and login-based
-`sub` remain unchanged. A rename therefore does not change ID matching; missing
-IDs cannot match, and malformed supplied IDs reject login.
+`sub` remain unchanged. A rename therefore does not change ID matching. Missing
+or malformed IDs reject login: the immutable numeric ID is required to identify
+the attached account, even when policy matches organizations rather than IDs.
 
 For organization claims, add `user_org_filters .*` (or narrower login-name
 regexes) inside the GitHub provider. Only returned organizations passing those
@@ -198,7 +215,7 @@ logout url <logout_url>
 ```
 
 These are aliases for one scalar in upstream `pkg/idp/oauth/parser/fields.go`.
-The selected v1.3.4 shared validator in `pkg/idp/config.go` excludes that field,
+The selected shared validator in `pkg/idp/config.go` excludes that field,
 so Caddy adaptation rejects it. Keep both forms documented with that status;
 exclude them from runnable examples until shared validation supports them.
 `enable logout` / `logout enabled` remains a separate supported switch.

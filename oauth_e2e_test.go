@@ -30,6 +30,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -189,9 +190,14 @@ type oauthE2EUpstream struct {
 	keys                                                         []map[string]string
 	callback, discoveredIssuer, tokenIssuer, accessMode, failure string
 	clientID, clientSecret, accessAudience                       string
-	// Optional persistent-state fixtures: large verified identities exercise
+	// Optional persistent-state fixtures: large verified picture claims exercise
 	// the real snapshot bound; holds exercise reload with an admitted callback.
-	identityName                                                      string
+	identityPicture string
+	// Optional provider-renewal controls. The fixture mutex guards all access;
+	// zero values preserve the ordinary OAuth signature/issuer test behavior.
+	fixedSubject, upstreamRefreshToken                                string
+	identityClaims, userInfoClaims                                    map[string]any
+	deactivated                                                       bool
 	exchangeEntered                                                   chan struct{}
 	exchangeRelease                                                   <-chan struct{}
 	codes                                                             map[string]oauthE2ECode
@@ -244,6 +250,9 @@ func (f *oauthE2EUpstream) serve(t *testing.T, w http.ResponseWriter, r *http.Re
 		code := fmt.Sprintf("one-use-code-%d", f.authorizations)
 		f.issuedSecrets = append(f.issuedSecrets, code)
 		record := oauthE2ECode{q.Get("state"), q.Get("nonce"), q.Get("code_challenge"), f.callback, fmt.Sprintf("external-user-%d", f.authorizations)}
+		if f.fixedSubject != "" {
+			record.subject = f.fixedSubject
+		}
 		if f.failure == "pkce" {
 			record.challenge = "mismatched-challenge"
 		}
@@ -267,6 +276,7 @@ func (f *oauthE2EUpstream) serve(t *testing.T, w http.ResponseWriter, r *http.Re
 		record, ok := f.codes[r.Form.Get("code")]
 		delete(f.codes, r.Form.Get("code"))
 		verifier := r.Form.Get("code_verifier")
+		f.issuedSecrets = append(f.issuedSecrets, verifier)
 		challenge := sha256.Sum256([]byte(verifier))
 		bound := ok && r.Form.Get("client_id") == f.clientID && r.Form.Get("client_secret") == f.clientSecret && r.Form.Get("redirect_uri") == record.redirect && r.Form.Get("grant_type") == "authorization_code" && r.Form.Get("state") == record.state
 		if !bound || len(verifier) < 43 || base64.RawURLEncoding.EncodeToString(challenge[:]) != record.challenge {
@@ -277,9 +287,14 @@ func (f *oauthE2EUpstream) serve(t *testing.T, w http.ResponseWriter, r *http.Re
 			return
 		}
 		f.exchanges++
+		if f.deactivated {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		id := map[string]any{"iss": f.tokenIssuer, "aud": f.clientID, "sub": record.subject, "email": record.subject + "@example.test", "name": "External User", "nonce": record.nonce, "iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix(), "roles": []string{"authp/user"}}
-		if f.identityName != "" {
-			id["name"] = f.identityName
+		maps.Copy(id, f.identityClaims)
+		if f.identityPicture != "" {
+			id["picture"] = f.identityPicture
 		}
 		access := map[string]any{"iss": f.tokenIssuer, "aud": f.accessAudience, "azp": f.clientID, "exp": time.Now().Add(time.Hour).Unix(), "roles": []string{"resource/editor"}}
 		switch f.failure {
@@ -340,7 +355,12 @@ func (f *oauthE2EUpstream) serve(t *testing.T, w http.ResponseWriter, r *http.Re
 		}
 		f.subjects[signedAccess] = record.subject
 		f.issuedSecrets = append(f.issuedSecrets, signedID, signedAccess)
-		_ = json.NewEncoder(w).Encode(map[string]any{"id_token": signedID, "access_token": signedAccess, "token_type": "Bearer", "expires_in": 3600})
+		response := map[string]any{"id_token": signedID, "access_token": signedAccess, "token_type": "Bearer", "expires_in": 3600}
+		if f.upstreamRefreshToken != "" {
+			response["refresh_token"] = f.upstreamRefreshToken
+			f.issuedSecrets = append(f.issuedSecrets, f.upstreamRefreshToken)
+		}
+		_ = json.NewEncoder(w).Encode(response)
 	case "/userinfo":
 		subject, ok := f.subjects[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
 		if !ok {
@@ -349,7 +369,13 @@ func (f *oauthE2EUpstream) serve(t *testing.T, w http.ResponseWriter, r *http.Re
 			return
 		}
 		f.userInfos++
-		_ = json.NewEncoder(w).Encode(map[string]any{"sub": subject, "email": subject + "@example.test", "roles": []string{"userinfo/user"}})
+		if f.deactivated {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		claims := map[string]any{"sub": subject, "email": subject + "@example.test", "roles": []string{"userinfo/user"}}
+		maps.Copy(claims, f.userInfoClaims)
+		_ = json.NewEncoder(w).Encode(claims)
 	default:
 		http.NotFound(w, r)
 	}
@@ -628,7 +654,7 @@ func TestCaddyOAuthProcess(t *testing.T) {
 		u.clientID += ".apps.googleusercontent.com"
 		// A substituted secret is data, even if it resembles a Caddy placeholder.
 		u.clientSecret = "literal-{env.DO_NOT_EXPAND_OAUTH_SECRET}\u2003"
-		u.tokenIssuer += "\t"
+		u.tokenIssuer += "/Exact/"
 		u.accessAudience += "\u00a0"
 		f := newCaddyOAuthFixture(t, u, "discovery", u.tokenIssuer, u.accessAudience, certFile, keyFile, roots, func(f *caddyOAuthFixture) {
 			f.input = strings.Replace(f.input, "driver generic", "driver google", 1)
@@ -676,7 +702,7 @@ func TestCaddyOAuthProcess(t *testing.T) {
 		u.mu.Unlock()
 		f.login(t, false, false)
 		u.mu.Lock()
-		u.tokenIssuer += "\t"
+		u.tokenIssuer += "/Exact/"
 		u.accessAudience = "resource-api"
 		u.mu.Unlock()
 		f.login(t, true, false)
@@ -685,21 +711,30 @@ func TestCaddyOAuthProcess(t *testing.T) {
 		t.Run(fmt.Sprintf("quoted values U+%04X", []rune(suffix)[0]), func(t *testing.T) {
 			u := newOAuthE2EUpstream(t, cert, "EdDSA")
 			u.clientSecret += suffix
-			u.tokenIssuer += suffix
+			u.tokenIssuer += "/Exact/"
 			u.accessAudience += suffix
 			f := newCaddyOAuthFixture(t, u, "discovery", u.tokenIssuer, u.accessAudience, certFile, keyFile, roots)
 			f.login(t, true, true)
-			// Trimming either claim must fail its own trust check. An invalid
-			// supplemental audience still permits the verified identity to log in.
+			// Changing the issuer path or trimming the audience must fail its own
+			// trust check. An invalid supplemental audience still permits login.
 			u.mu.Lock()
 			u.tokenIssuer = u.server.URL
 			u.mu.Unlock()
 			f.login(t, false, false)
 			u.mu.Lock()
-			u.tokenIssuer += suffix
+			u.tokenIssuer += "/Exact/"
 			u.accessAudience = "resource-api"
 			u.mu.Unlock()
 			f.login(t, true, false)
+		})
+		t.Run(fmt.Sprintf("padded issuer rejected U+%04X", []rune(suffix)[0]), func(t *testing.T) {
+			u := newOAuthE2EUpstream(t, cert, "EdDSA")
+			u.tokenIssuer += suffix
+			f := newCaddyOAuthFixture(t, u, "discovery", u.tokenIssuer, u.accessAudience, certFile, keyFile, roots)
+			// Even a signed issuer matching the exact configured value cannot
+			// identify an attached account when it has surrounding whitespace.
+			// Preserve the configured value; never trim it into a valid identity.
+			f.login(t, false, false)
 		})
 	}
 	for _, alg := range []string{"EdDSA", "Ed25519"} {

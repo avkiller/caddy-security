@@ -30,11 +30,13 @@ import (
 // readCaddyfileTokenRefresh collects a single flat portal refresh block. The
 // shared parser owns fields, duplicates, defaults and semantic validation.
 //
-// Syntax (inside an authentication portal; settings occur at most once):
+// Syntax (inside an authentication portal; settings occur once except as noted):
 //
 //	token refresh {
 //	    <enabled|disabled>
+//	    store <named-refresh-store>
 //	    realms <realm> [<realm>...]
+//	    provider revalidation <realm> snapshot
 //	    public origin <canonical-https-origin>
 //	    base path <absolute-mount-path>
 //	    cookie name <name>
@@ -52,15 +54,19 @@ import (
 // nil; disabled opts out. Both preserve ordinary access-only lifetimes. An empty
 // block is invalid. Disabled settings still require valid directive grammar.
 //
-// realms selects realm names from attached local identity stores, not store
-// nicknames. Each must identify exactly one supported store; there is no implicit
-// all-realms selection. Other realms and unsupported login kinds remain
-// access-only. Password/MFA completion supplies the required login evidence.
+// realms selects attached realm names, not backend nicknames. Each must identify
+// exactly one supported source; there is no implicit all-realms selection. Local
+// stores use password/MFA evidence. An OAuth/OIDC realm additionally requires
+// an explicit provider revalidation <realm> snapshot statement (once per realm).
+// Snapshot renewal reuses captured upstream identity and checks current local
+// attachment/policy; it does not observe upstream revocation or renew upstream
+// tokens. Provider identity-token cookies must be disabled. SAML, LDAP and other
+// unsupported sources cannot be selected. Unselected logins remain access-only.
 //
 // public origin pins the actual HTTPS origin, including any nondefault port,
 // without a path. base path pins the unstripped portal mount and refresh-cookie
 // path; use / for a root mount. These bindings prevent using a refresh credential
-// at another origin or mount. Caddy passes the original URL to Portal.ServeHTTP.
+// at another origin or mount. Caddy preserves the original URL for the portal.
 // A coexisting OIDC issuer must equal origin plus mount (omit the root slash).
 //
 // cookie name inherits the shared cookie prefix/refresh-token name when omitted.
@@ -97,9 +103,18 @@ import (
 // logins by the same user can occupy several slots. An additional independent
 // login at capacity returns 503 without evicting an existing live family.
 // Expired/revoked families release capacity; a fresh browser login can atomically
-// replace a presented family with the same binding. This is a memory bound, not a
-// rate limit. The portal owns a separate in-memory store that is lost on runtime
-// replacement or restart; this block cannot configure a distributed store.
+// replace a presented family with the same binding. This is a storage bound, not
+// a rate limit. Without store selection the portal owns separate memory storage;
+// configured root persistence retains its established snapshot behavior.
+//
+// store selects a named app-owned backend and requires enabled refresh plus
+// persistent root state. For external storage, max sessions and max rotations must equal
+// the declared backend limits and apply across the entire file, including other
+// portals and namespaces. Root epochs activate immutable namespace generations;
+// replacement can retire that namespace's families and spent hashes atomically.
+// Managed refresh storage remains separate from root snapshots. A named local store
+// does not provide distributed or HA deployment support. Omit store to retain
+// the legacy memory implementation; an invalid selection never falls back.
 //
 // max rotations caps successful rotations per family (default 1024); initial
 // issuance does not count. The next attempt beyond the limit revokes the family,
@@ -111,7 +126,8 @@ import (
 // Durations are integer seconds and counts are integers; omitted/zero numeric
 // settings select library defaults, not unlimited operation. State arguments are
 // enabled/disabled, never true/false/0/1. Every setting occurs at most once,
-// including through imports. For request details and configuration examples, see
+// including through imports, except provider revalidation repeats for distinct
+// realms. For request details and configuration examples, see
 // .codex/skills/configuration-authentication/references/token-refresh.md.
 func readCaddyfileTokenRefresh(d *caddyfile.Dispenser, args []string) ([]string, error) {
 	if len(args) != 1 || args[0] != "refresh" {

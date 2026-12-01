@@ -1,6 +1,6 @@
 ---
 name: configuration-authentication
-description: "Configure authentication portals, backend selection, redirect trust, refresh, and portal wiring. Delegates cookies, UI, transforms, crypto, and OIDC provider details to focused skills."
+description: "Configure authentication portals, backend selection, redirect trust, refresh, Documents storage, and portal wiring. Delegates cookies, UI, transforms, crypto, and OIDC provider details to focused skills."
 ---
 
 # Configuration Authentication
@@ -18,8 +18,13 @@ Read these files when details matter:
 
 - `caddyfile_authn.go` for the portal block.
 - `caddyfile_authn_token_refresh.go` and [token refresh](references/token-refresh.md)
-  for readable portal refresh configuration, explicit local realms, transports,
+  for readable portal refresh configuration, explicit eligible realms, transports,
   bounded lifetimes and stores, cookies, placeholders and TLS validation.
+  Read [named refresh storage](references/refresh-storage.md) for explicit SQLite or Consul
+  selection, private file ownership, root-state generations and commit recovery.
+- `caddyfile_authn_documents.go` and [Documents configuration](references/documents.md)
+  for flat API directives, explicit local realms, private storage, quotas,
+  runtime values and permanent origin/mount bindings.
 - `caddyfile_authn_crypto.go` for crypto key directives.
 - `caddyfile_authn_misc.go` for `enable`, `validate`, and `trust`.
 - `caddyfile_authn_admin_api.go` and selected upstream
@@ -44,7 +49,8 @@ Use focused repo-local skills for specialized portal sub-blocks:
   portals; attaching a store for portal login does not enable its realm for OIDC.
 - Use [configuration-crypto](../configuration-crypto/SKILL.md) to configure
   portal `crypto` defaults, JWT signing keys, auto-generated keys, token names
-  and lifetimes, secret-backed key material, and System API `system` keys.
+  and lifetimes, secret-backed key material, System API `system` keys, and
+  explicitly selected `access signer` and `access token profile` settings.
 - Use [configuration-authentication-cookies](../configuration-authentication-cookies/SKILL.md)
   to configure `cookie` directives and token-cookie naming.
 - Use [configuration-authentication-ui](../configuration-authentication-ui/SKILL.md)
@@ -55,11 +61,13 @@ Use focused repo-local skills for specialized portal sub-blocks:
   challenge selection, additive legacy requirements, claim replacements, and
   transform UI links. Persisted local-user challenge rules belong to
   [configuration-users](../configuration-users/SKILL.md).
+- Use [configuration-ticket-providers](../configuration-ticket-providers/SKILL.md)
+  to enable trusted application ticket login and its browser-binding provider.
 - Use [configuration-saml-providers](../configuration-saml-providers/SKILL.md)
   to configure `saml identity provider <name>` login providers enabled by the portal.
 - Use [authentication-portal-api](../authentication-portal-api/SKILL.md) to build
-  or troubleshoot JSON login, `/whoami`, `/beacon`, refresh token, and admin/server
-  API interactions.
+  or troubleshoot JSON login, `/whoami`, `/beacon`, refresh token, Documents,
+  and admin/server API interactions.
 
 ## Shape
 
@@ -119,11 +127,13 @@ examples. After defaults and disabled-backend filtering, a portal must have at
 least one identity store or identity provider; SSO providers are additional app
 providers and do not satisfy the login-backend requirement by themselves.
 
-User registration is global authcrunch config. A `user registration <name>`
-block names its target identity store; authcrunch validates that store, marks it
-registration-enabled, and attaches the registry to any portal that has that
-identity store enabled. Do not generate an `enable user registration <name>`
-portal line: the current `enable` parser does not accept it.
+User registration is global configuration. `enable user registration <name>
+[<name>...]` selects named registries whose identity stores must also be enabled
+in this portal. External SQLite workflows require this explicit selection.
+Without a nonempty selection, legacy `user registration <name>` blocks attach
+automatically to eligible stores. Signup visibility belongs to each portal's
+attached registry metadata. See [registration configuration](../configuration-registrations/SKILL.md)
+for the different confirmation and account-activation policies.
 
 ## Common Portal Options
 
@@ -151,6 +161,17 @@ The match type is optional and defaults to `exact`; supported match types are
 need values. Keep `login`/`logout`, `redirect`, and `uri` as separate header
 tokens. Quoted domain/path values remain data even when they contain those
 words; they cannot change which redirect trust list receives the rule.
+
+Login destinations belong to their individual login flows. A rejected, explicitly
+bound destination returns to `<portal-mount>/portal?redirect_url=`. Preserve the
+empty marker: it prevents fallback to another tab's return cookie. Legacy local
+form submissions without a bound destination can still return to
+`<portal-mount>/portal`. `TestCaddyAuthorizationRedirectE2E` checks untrusted-target
+rejection through OAuth transactions and legacy local POST/cookie fallback over
+HTTP/1, HTTP/2, and HTTP/3. The refresh browser E2E checks explicit continuation.
+Read [login destinations and concurrent tabs](references/login-destinations.md)
+for bound destination precedence, fresh-login intent, browser proof isolation
+and the local/provider/Chrome acceptance surfaces.
 
 Enable admin/server API endpoints only when they are needed and protected by
 an authenticated admin session:
@@ -197,6 +218,6 @@ that rejected reconfiguration leaves the running portal usable.
   mount; a disabled or unknown backend is rejected rather than silently replaced.
 - Trusted redirect rules retain their intended login/logout scope and matcher
   semantics after adaptation and runtime replacement.
-- Refresh/OIDC participation is explicit per local realm. A portal-only syntax
-  fixture does not qualify renewal, provider exchanges, or durable restart;
+- Refresh/OIDC participation follows each feature's explicit realm eligibility.
+  A portal-only syntax fixture does not qualify renewal, provider exchanges, or durable restart;
   those outcomes use the linked feature's Caddy unit and E2E evidence.

@@ -50,6 +50,14 @@ violations use 403, disabled/wrong refresh endpoints use 404, wrong methods use
 it is not a library refresh response. Do not rewrite failures into success or
 introduce replay grace.
 
+A selected SQLite backend uses the same response contract. An attempted commit
+may fail ambiguously after the exchange has begun; the server returns 503 without
+staged credential cookies or downstream OP authority. Successful commit followed
+by response loss is also ambiguous. Clients cannot distinguish safe rollback
+from commitment merely by response status, so no retry or session lookup may
+clear that uncertainty. Root/backend recovery and client recovery are separate:
+reopening storage does not make the old browser marker safe to discard.
+
 ## Browser Coordinator and Continuation
 
 Serve the embedded `<mount>/assets/js/refresh.js` from the same library version
@@ -64,6 +72,9 @@ contains only SID/expiry metadata and pending/blocked markers. Tokens stay in
 HttpOnly cookies, never localStorage or URLs. Persist pending state before
 sending a rotation. Loss of a response can follow a committed exchange and
 updated cookies; never retry that exchange or use session lookup to recover it.
+A non-success response, including 503, stores a blocked marker. Network failure
+retains pending state. Both prevent another rotation from that family across
+reloads/tabs; neither should be cleared merely because the backend reopened.
 
 HTML `data-session` and `data-expires` values are hints. Bootstrap confirms the
 current signed access cookie with `/whoami?probe=true` under the shared lock.
@@ -76,9 +87,11 @@ URL, without rotating or looking up uncertain credentials.
 
 With an eligible refresh cookie and expired access, top-level `/portal` or
 `/login` serves the session continuation page. When no uncertainty exists, it
-looks up the SID, rotates, then returns through `/portal`. Trusted login returns
-use `redirect_url`; untrusted destinations are ignored. `/login?fresh=1` displays
-login instead of returning to continuation. This does not automatically renew
+looks up the SID, rotates, then returns to the flow's trusted `redirect_url`, or
+to `/portal?redirect_url=` when no trusted destination is bound. The explicit empty
+value prevents another tab's return cookie from supplying a destination. Preserve
+it on rendered fresh-login links, including `/login?fresh=1&redirect_url=`.
+`/login?fresh=1` displays login instead of returning to continuation. This does not automatically renew
 arbitrary cross-origin protected applications: those applications must explicitly
 integrate navigation to the portal.
 
@@ -133,30 +146,40 @@ API-key and explicit native-body logins remain separate contracts.
   module is registered in the production binary.
 - `TestCaddyRefreshBrowserStartup` verifies delayed/partial CDP readiness, early
   process exits, missing executables, deadline cleanup and process reaping.
+- `TestCaddyRefreshBrowserNavigation` runs the Node navigation regressions for a
+  delayed same-URL reload, coordinator readiness, continuation redirects,
+  same-document navigation and safe navigation failures. Cross-document waits
+  must observe a replacement main-frame loader before accepting the expected
+  URL and complete document; the previous page can already satisfy both during
+  a reload. Wait for the new document's coordinator after that boundary.
 - `TestCaddyRefreshBrowserTrust` checks that trust preparation rejects malformed
   certificates, existing profiles and profile symlinks without modifying their
   trust state. Each real-browser scenario also rejects an untrusted certificate
   and a hostname mismatch before completing the positive TLS journey.
 
-Node 24 and Chrome/Chromium are required; missing engines fail rather than skip.
+Node.js with built-in WebSocket and SQLite support and Chrome/Chromium are
+required; missing engines fail rather than skip.
 Set `AUTHCRUNCH_TEST_BROWSER` to a browser executable when autodetection cannot
 find it. The launcher uses a temporary profile under `tmp/`, mock/basic key
-storage and the profile's real custom-certificate database. The Node 24 helper
+storage and the profile's real custom-certificate database. The Node.js helper
 `testdata/browser/token_refresh_browser_trust.cjs` seeds only a fresh profile,
-using Chromium's schema v1 and trusted-certificate metadata, verified against
-[Chromium 153.0.8010.47](https://github.com/chromium/chromium/blob/153.0.8010.47/components/server_certificate_database/server_certificate_database.cc)
-and its [metadata definition](https://github.com/chromium/chromium/blob/153.0.8010.47/components/server_certificate_database/server_certificate_database.proto).
+using Chromium's certificate database schema and trusted-certificate metadata, verified against
+[Chromium certificate database implementation](https://github.com/chromium/chromium/blob/73934a44f61e6b3878d1943064c141a5a820f5f7/components/server_certificate_database/server_certificate_database.cc)
+and its [metadata definition](https://github.com/chromium/chromium/blob/73934a44f61e6b3878d1943064c141a5a820f5f7/components/server_certificate_database/server_certificate_database.proto).
 If a browser changes that format, the positive TLS control must fail; never
 fall back to certificate-error flags or CDP overrides. This helper is independent
 of the opt-in official conformance runner. It does not change machine trust,
-reuse a personal browser profile or disable certificate validation. CI selects Node 24
+reuse a personal browser profile or disable certificate validation. CI selects the supported Node.js runtime
 and checks the runner's Google Chrome before `make ci-check`; the browser test is
 part of the normal Go suite. This is local Chrome integration evidence, not a
 promise about every browser or production proxy.
 
+Select the affected delegation, launcher or real-browser tests from this group
+according to the diff. A focused pass completes that validation without an
+automatic full repository gate.
+
 ```sh
 go test -mod=readonly -race -count=1 -run 'TestAuthnTokenRefreshDelegation|TestCaddyRefreshBrowser|TestCaddyTokenRefreshBrowserE2E' .
-make ci-check
 ```
 
 Upstream `refresh-token-transports` and handler/UI sources are read-only

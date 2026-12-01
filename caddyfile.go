@@ -44,14 +44,20 @@ func init() {
 //			logging { skip <exact|partial|prefix|suffix|regex> text <value> }
 //			state { directory <absolute-private-directory> }
 //			oauth registration store { path <absolute-private-directory> }
+//			oauth login store <driver> <name> { ... }
+//			access signer <driver> <name> { ... }
+//			token refresh store <driver> <name> { ... }
 //			secrets <module> <id> { ... }
 //			credentials <name> { ... }
-//			messaging <email|file> provider <name> { ... }
+//			messaging <email|file|driver> provider <name> { ... }
 //			<local|ldap> identity store <name> { ... }
+//			identity store <driver> <name> { ... }
+//			identity provider <driver> <name> { ... }
 //			<oauth|saml> identity provider <name> { ... }
 //			oauth application <nickname> { ... }
 //			sso provider <name> { ... }
 //			user registration <name> { ... }
+//			user registration <driver> <name> { ... }
 //			authentication portal <name> { ... }
 //			authorization policy <name> { ... }
 //		}
@@ -101,13 +107,36 @@ func parseCaddyfile(d *caddyfile.Dispenser, previous any) (any, error) {
 			}
 			continue
 		}
+		if d.Val() == "token" {
+			if err := parseCaddyfileRefreshStore(d, app); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if d.Val() == "documents" {
+			if err := parseCaddyfileDocumentsStore(d, app); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if d.Val() == "access" {
+			if err := parseCaddyfileAccessSigner(d, app); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if d.Val() == "oauth" {
 			if !d.NextArg() {
-				return nil, d.Errf("expected oauth application, oauth registration store, or oauth identity provider header")
+				return nil, d.Errf("expected oauth application, oauth registration store, oauth login store, or oauth identity provider header")
 			}
 			kind := d.Val()
 			d.Prev()
 			switch kind {
+			case "login":
+				if err := parseCaddyfileOAuthLoginStore(d, app); err != nil {
+					return nil, err
+				}
+				continue
 			case "registration":
 				if app.OAuthRegistrationStore != nil {
 					return nil, d.Errf("duplicate oauth registration store")
@@ -142,7 +171,7 @@ func parseCaddyfile(d *caddyfile.Dispenser, previous any) (any, error) {
 				// Resolve identity providers after collecting applications.
 			default:
 				// A malformed/grouped header may contain a misplaced secret.
-				return nil, d.Errf("expected oauth application, oauth registration store, or oauth identity provider header")
+				return nil, d.Errf("expected oauth application, oauth registration store, oauth login store, or oauth identity provider header")
 			}
 		}
 		declaration := d.NewFromNextSegment()
@@ -171,12 +200,29 @@ func parseCaddyfile(d *caddyfile.Dispenser, previous any) (any, error) {
 	for _, d := range declarations {
 		tld := d.Val()
 		switch tld {
+		case "identity":
+			if err := parseCaddyfileIdentityBackend(d, app); err != nil {
+				return nil, err
+			}
+		case "credential":
+			if err := parseCaddyfileCredentialAuthenticator(d, app); err != nil {
+				return nil, err
+			}
 		case "credentials":
 			if err := parseCaddyfileCredentials(d, app.Config); err != nil {
 				return nil, err
 			}
 		case "messaging":
-			if err := parseCaddyfileMessaging(d, app.Config); err != nil {
+			if !d.NextArg() {
+				return nil, d.ArgErr()
+			}
+			kind := d.Val()
+			d.Prev()
+			if kind == "email" || kind == "file" {
+				if err := parseCaddyfileMessaging(d, app.Config); err != nil {
+					return nil, err
+				}
+			} else if err := parseCaddyfileMessagingBackend(d, app); err != nil {
 				return nil, err
 			}
 		case "local", "ldap", "oauth", "saml":
@@ -184,7 +230,7 @@ func parseCaddyfile(d *caddyfile.Dispenser, previous any) (any, error) {
 				return nil, err
 			}
 		case "user":
-			if err := parseCaddyfileUser(d, app.Config); err != nil {
+			if err := parseCaddyfileUser(d, app); err != nil {
 				return nil, err
 			}
 		case "authentication":

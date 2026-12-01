@@ -94,7 +94,12 @@ new handler for direct policies and regenerate old adapted route JSON.
 
 Without state, completed sessions and pending exchanges disappear at restart.
 [Persistent runtime state](../../configuration-state/SKILL.md) retains completed
-sessions and revocations across stop/start; pending exchanges still disappear.
+sessions and revocations across stop/start when the provider explicitly attaches
+to a file-backed local identity store. Configure
+`attach to local identity store NAME` inside the OAuth provider and preserve that
+store together with runtime state. The default provider-private memory attachment
+loses identities at restart, so its old session evidence fails validation even
+when the session itself was persisted. Pending exchanges still disappear.
 
 ## LinkedIn and route deployment
 
@@ -138,7 +143,7 @@ in a direct policy.
 
 ## Consumer validation
 
-The selected AuthCrunch v1.3.6 already contains the direct OAuth APIs.
+The selected AuthCrunch supplies the direct OAuth APIs.
 `TestAuthorizationOAuth*` and `TestParseAuthorizationOAuth` cover complete
 statement parsing, token boundaries, runtime secrets, JSON restoration, root
 provider references, and collisions. `testcase_authorize_oauth` is registered
@@ -146,17 +151,24 @@ for both adapted and runtime-resolved JSON comparison. The built-Caddy
 `TestCaddyDirectOAuthE2E` uses a local TLS generic provider with independently
 signed assertions and a counted TLS protected upstream. It checks redirects,
 callbacks, identity metadata, replay, wrong-browser/origin transplants, malformed
-assertions, namespace/method rules, ACLs, cookie stripping, capacity, absolute session expiry, the fixed 300-second pending expiry,
-logout cancellation, shared-provider policy isolation and volatile reload.
+assertions, namespace/method rules, ACLs, cookie stripping, capacity, absolute
+session expiry, logout cancellation, shared-provider policy isolation and volatile
+reload. `TestCaddyDirectOAuthExpirationE2E` separately waits the fixed 300-second
+pending lifetime through the same built Caddy fixture on a dedicated CI runner.
 The custom-origin case also completes login through plaintext backend requests
 with the external Host preserved; the unpinned case rejects those requests.
 Chrome independently checks the Secure/HttpOnly/Lax cookie journey with private
 CA trust and an invalid-certificate negative control. The fixture main changes
 only the private trust pool; the command, app and handlers are production Caddy.
-`TestAuthorizationHandlerAdmissionAndDrain` checks retained handlers and single
-request admission through downstream completion; `TestAuthzResponseContract`
-checks ordinary JWT/error compatibility.
+`TestAuthorizationHandlerAdmissionAndDrain` checks retained handlers and releases
+authorization admission before downstream execution, including errors and panic
+unwinding. `TestAuthorizationHandlerDrainsAuthorization` preserves draining of
+active gatekeeper work; `TestCaddyAuthorizationStreamingE2E` verifies reloads with
+open downstream streams and WebSockets. `TestAuthzResponseContract` checks
+ordinary JWT/error compatibility.
 
-Run the focused selection, then `make ci-check`. Separately built command
+Select the focused tests for the changed OAuth or handler contract, following
+[change-based test selection](../../testing-and-ci/SKILL.md#select-tests-from-the-change).
+Separately built command
 processes do not contribute to the Go parent coverage profile; the focused unit
 and existing instrumented Caddy tests provide that coverage.

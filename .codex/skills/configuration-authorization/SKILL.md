@@ -1,6 +1,6 @@
 ---
 name: configuration-authorization
-description: "Configure authorization policies, ACLs, bypasses, identity headers, JWT verification, remote Basic/API-key auth, and direct OAuth without a portal."
+description: "Configure authorization policies, ACLs, static claims enrichment, required external decisions, bypasses, identity headers, JWT verification, remote Basic/API-key auth, SQLite/Consul API keys, and direct OAuth without a portal."
 ---
 
 # Configuration Authorization
@@ -16,7 +16,21 @@ applications, and check directive ordering.
 
 Use [configuration-crypto](../configuration-crypto/SKILL.md) to configure JWT
 verification material, token names/lifetimes, generated or secret-backed keys,
-and System API `system` keys for remote Basic or API-key authentication.
+System API `system` keys for remote Basic or API-key authentication, and strict
+`access token profile` verification.
+
+Use the [static claims enrichment reference](references/static-claims.md) for
+`claims enrichment static` blocks, exact JSON values, identity bindings and
+ACL-only decisions. Native app `claims_enrichment` bindings also load companion
+Caddy factories; read the
+[host plugin contract](../coding-directives/references/host-plugins.md) before
+adding another backend. Lower-level AuthCrunch interfaces alone do not establish
+root injection support.
+
+Use the [external authorization reference](references/external-authorization.md)
+for `external authorization httpjson` blocks, required policy-service decisions,
+private TLS trust, mTLS service credentials and backend lifecycle. External allow
+is required after local checks; it cannot override local denial.
 
 Read these files when details matter:
 
@@ -66,12 +80,14 @@ directive arguments.
 
 ## Runtime Defaults
 
-A JWT-mode authorization policy must have a name and at least one ACL rule. When no
+A JWT-mode authorization policy must have a name and at least one ACL rule.
+For ordinary policies without an access-token profile, when no
 `crypto key ...` entries are present, go-authcrunch auto-generates an ES512
 `sign-verify` key with token name `access_token` and lifetime `900`; for real
 portal-issued tokens, configure compatible verification material explicitly.
 When explicit key entries are present, at least one key must be `verify` or
-`sign-verify`.
+`sign-verify`. A strict access-token profile requires explicit trusted RSA
+verification keys and never falls back to these ordinary defaults.
 
 These defaults apply to JWT policies; direct OAuth policies have their own
 configuration and reject JWT crypto settings. Defaults applied by
@@ -96,7 +112,7 @@ the lookup priority. `validate bearer header` enables `Authorization: Bearer
 
 Read [typed custom ACL fields](references/typed-acl-fields.md) for `acl field`
 declarations, literal claim keys, typed JSON, adapter ownership and Caddy TLS
-qualification, including the unconditional default-action fix in v1.3.11.
+qualification, including unconditional default-action behavior.
 
 Prefer concise shortcuts for common role, origin, issuer, method, and path
 matches:
@@ -150,7 +166,7 @@ Explicit actions must start with `allow` or `deny`, and may include `any`,
 `stop`, `log [debug|info|warn|error]`, `counter`, and `tag <value>`. With
 multiple conditions, the default is match-all; add `any` to the action for
 match-any. A matched deny denies immediately. A matched allow grants access only
-if no later matching deny overrides it, unless `stop` is used. Selected v1.3.11
+if no later matching deny overrides it, unless `stop` is used. The selected library
 evaluates `acl default`/`match any` even when normalized user data omits `exp`.
 The typed-field reference owns the default-rule ordering regressions.
 
@@ -203,7 +219,7 @@ Use the same-host portal path such as `/auth` or `/xauth`, or the full URL for
 a split-host or root-mounted dedicated auth host. The HTTP integration route
 above owns mount selection and auth URL alignment.
 
-go-authcrunch v1.3.6 preserves the full application return URL over HTTP/1.1,
+AuthCrunch preserves the full application return URL over HTTP/1.1,
 HTTP/2 and HTTP/3, including authority/port, escaped path and raw query. The
 configured auth URL remains the outer destination, including direct portal
 OAuth callback URLs. Decode `redirect_url` once to inspect the return URL.
@@ -253,7 +269,7 @@ actual source: bearer/named header, Basic/API-key header, query or cookie.
 Unrelated request headers, query arguments and cookies remain. Token sources
 and validation still determine which credential can authorize the request.
 
-The selected go-authcrunch v1.3.6 checks every original, decoded and cleaned
+The selected AuthCrunch checks every original, decoded and cleaned
 path interpretation whenever method/path or token path-claim validation is
 enabled. Every interpretation must satisfy the policy and any required claim;
 this also applies to cached identities. Cleaning must not turn
@@ -272,7 +288,9 @@ These checks leave the request URL unchanged for downstream handlers. Keep
 original target; the library cannot recover a path that earlier middleware
 already discarded. Ordinary role-only policies do not enable path validation.
 
-For API key or basic auth proxying, configure a portal and realm:
+## Basic and API-key authentication
+
+For portal-backed API key or basic auth proxying, configure a portal and realm:
 
 ```caddyfile
 with basic auth portal myportal realm local
@@ -284,6 +302,35 @@ with auth realm header name X-Auth-Realm
 Basic/API-key auth is consulted after normal token sources fail. The request
 realm must match `with auth realm header name`, defaulting to `X-Auth-Realm`;
 failed Basic or API-key auth returns `401`.
+
+A named portal in the same security app requires fresh authentication for every
+Basic/API-key request. The gatekeeper bypasses credential-result cache reads and
+writes, repeats backend verification and checks the current local or attached
+account and effective challenge policy before issuing its internal assertion.
+Reusing a previously accepted credential cannot retain old roles, bypass a newly
+required factor or keep a disabled account authorized. Direct credential requests
+cannot complete additional browser checkpoints; unmet requirements fail closed.
+For attached LDAP, the remote password is not proof of a separately required
+local password or MFA factor.
+
+Allow for password/key verification and, for LDAP, directory traffic on each
+request. This applies when these credentials are selected after normal token
+sources; bearer JWT validation, caching and expiry keep their existing behavior.
+An HTTPS remote portal reference uses the remote authenticator, whose credential
+result cache remains enabled. The remote System API checks current policy when
+called, but a cached result at its caller does not make another request. Do not
+promise immediate remote revocation from the same-app behavior. Third-party
+authenticators opt out only through the library's `authproxy.FreshAuthenticator`
+capability; this requires no new Caddyfile setting.
+
+For portal-free, immediately revocable API keys, read the bundled
+[SQLite credential authenticator](references/sqlite-api-keys.md) contract for
+private offline issuance, revocation, realm binding and storage failure behavior.
+For shared Consul API keys, read
+[Consul credential authenticators](references/consul-api-keys.md), including
+trusted Go issuance, fresh cross-replica revocation and required log filters.
+Both named global declarations use the existing API-key policy selector;
+Basic authentication is unsupported by these backends.
 
 Client checks for Basic and API-key auth:
 
@@ -383,3 +430,8 @@ and proxy trust. See [redirect qualification](../testing-and-ci/references/test-
 - A direct OAuth policy completes its callback through the same handler and
   rejects a replay or incompatible JWT setting. Session restart persistence is
   qualified separately under explicit root state, never inferred from a redirect.
+- Reuse an already successful Basic/API-key credential after an authoritative
+  account, credential, role or challenge-policy mutation. Same-app portal requests
+  must observe the new state without restart or cache expiry. The connected-provider
+  TLS suite covers attached LDAP Basic/System policy changes; retain the library's
+  Basic/API-key freshness and remote-cache regressions when this boundary changes.

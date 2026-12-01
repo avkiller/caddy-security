@@ -7,7 +7,7 @@ description: "Configure and verify optional cross-device portal login, QR activa
 
 ## Configuration and ownership
 
-The selected published go-authcrunch v1.3.11 supplies the parser, runtime and
+The selected published go-authcrunch supplies the parser, runtime and
 embedded UI. Check `go.mod` and the selected module directory when changing this
 integration; a sibling working tree is only a read-only reference. No local
 replacement or copied portal handler, QR generator, store or template is needed.
@@ -125,6 +125,12 @@ separate five-second cancellation deadline; it does not require
 physical TV/VR hardware. Custom login templates must retain the conditional
 cross-device action outside ordinary provider-link visibility conditions.
 
+The delivered request page separates clipboard feedback (`cross-device-copy-status`)
+from the flow status (`cross-device-status`). Cancellation hides request details
+and controls, announces the terminal state, and offers a fresh request. Browser
+tests must check the clipboard contents and terminal state without expecting
+copy feedback to replace the waiting or cancellation message.
+
 ## Acceptance and validation
 
 - Unit/adapt/resolution cases in `caddyfile_authn_cross_device_test.go` and
@@ -141,9 +147,12 @@ cross-device action outside ordinary provider-link visibility conditions.
   including the provider realm `cross-device`, provider-only/mixed UI and a
   custom access-only `sid`.
 - `TestCaddyCrossDeviceBrowserE2E` runs independent Chrome contexts through the
-  embedded UI with private fixture trust, QR/copy, explicit approval, navigation,
-  cancellation, native aborts without static helpers, and the two-account
-  stale-form regression. Keep TLS/Origin enforcement intact.
+  embedded UI with private fixture trust, responsive QR/code/action layout,
+  keyboard focus, clipboard permissions, explicit approval/denial, navigation,
+  cancellation/recovery, native aborts without static helpers, and the two-account
+  stale-form regression. A smaller nested-mount smoke checks asset/link bases.
+  See [presentation acceptance](../configuration-authentication-ui/references/cross-device.md#caddy-acceptance)
+  for viewport, accessibility and customization limits. Keep TLS/Origin enforcement intact.
   Dispose completed scenario contexts before opening the next devices; assert
   their contexts and targets are gone. The stale-form scenario retains two
   isolated requesters and two approver tabs sharing one fresh context.
@@ -153,11 +162,18 @@ cross-device action outside ordinary provider-link visibility conditions.
   checks source quota despite untrusted forwarded addresses and verifies expiry
   releases capacity. It deliberately adds five minutes to the full Go suite.
 
-Use this command for focused evidence, then `make ci-check` for the full gate:
+Select the affected unit and E2E parents from this inventory. For parser and
+core lifecycle changes, a focused selection is:
 
 ```bash
-make test TEST='TestPortalCrossDevice|TestPortalCookie|TestCaddyCrossDevice' TEST_DIR=.
+make test TEST='^TestPortalCrossDevice|^TestCaddyCrossDeviceE2E' TEST_DIR=.
 ```
+
+Add cookie, provider or browser tests when their contracts change. Select
+`TestCaddyCrossDeviceExpirationE2E` only when deadline, expiry or quota behavior
+needs its real five-minute journey. Follow
+[change-based test selection](../testing-and-ci/SKILL.md#select-tests-from-the-change)
+without an automatic full-gate follow-up.
 
 Keep failures in separate coverage bundles. Sibling tests and official
 OP conformance do not substitute for these Caddy journeys.

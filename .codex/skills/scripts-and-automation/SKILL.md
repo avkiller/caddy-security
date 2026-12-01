@@ -16,11 +16,34 @@ browser packages or trust roots system-wide for a test run.
 
 ## Overview
 
+Make prefers `python3.14` when installed and otherwise uses `python3`. Explicit
+`PYTHON` environment or command-line overrides win and propagate to child
+workflows. Check `python3.14 --version` instead of assuming the unversioned
+`python3` command selects the same runtime. Use `python3.14` for direct scripts
+when available; Python children use `sys.executable`, and scripts invoking Make
+preserve an explicit `PYTHON` or default it to their own interpreter.
+`python_selection_test.py` exercises selection and export through real Make,
+unittest and nested Make. The CI-shard E2E fixture traps PATH rediscovery during
+direct invocation while exercising the real Go/tested/merge workflow.
+
 Use the Makefile as the primary automation surface for this Go module. This
 repository builds a Caddy command binary at `bin/authcrunch` from
 `cmd/authcrunch/main.go`; the binary registers the `security` app, the
 `authenticate` and `authorize` integrations, Caddy standard modules, and
 `caddy-trace`.
+
+Use [configuration-authorization](../configuration-authorization/SKILL.md) to issue
+and revoke SQLite API keys with `security api-key issue|revoke`, using private
+JSON input and private key files. Local user-store credential generation remains
+with the local commands below.
+
+Use [configuration-identity-stores](../configuration-identity-stores/SKILL.md) to
+provision and manage SQLite password accounts with trusted offline
+`security identity` commands and private configuration/password input.
+
+Use [configuration-secrets](../configuration-secrets/SKILL.md) to provision
+SQLite secret records with `security secrets put|delete`, choose private JSON
+inputs, and adopt changes through an explicit consumer reload.
 
 For the independently installable `cmd/caddy-authenticator`, use the
 [standalone authenticator reference](references/caddy-authenticator.md). It owns
@@ -36,9 +59,11 @@ change. Follow [keeping skills current](../skill-authoring/SKILL.md#keep-skills-
 so documented commands, side effects, prerequisites, and validation match the
 resulting workflow.
 
-Prefer narrow `go test` commands for quick validation while editing. Use the
-Makefile targets when the user asks for the repository workflow, reports,
-release preparation, fixture formatting, or CI-like behavior.
+Follow [change-based test selection](../testing-and-ci/SKILL.md#select-tests-from-the-change)
+for development and final validation. Identify the affected tests before running
+them, and use filtered Makefile targets when reports are requested. Full-suite
+commands are for explicitly requested full-suite, CI-reproduction or release
+workflows, not an automatic follow-up to a focused fix.
 
 ## Command Selection
 
@@ -48,22 +73,26 @@ directories, script side effects, cleanup paths, and output overrides before
 execution. Run this module's automation; sibling source-module build, test,
 formatting, license, dependency, and cleanup workflows remain out of scope.
 
-- Use `go test ./...` for a fast all-package check without coverage reports.
-- Use `go test -run <TestName> ./...` for focused validation.
+- Use `go test -mod=readonly -count=1 -run '<selected-test-regex>' <affected-package>`
+  for focused validation; add `-race` when the changed behavior warrants it.
+  Root-package tests use `.`. Unfiltered `go test ./...` runs the full suite.
 - Use `make build` to validate `VERSION` and the authenticator fallback, compile
   `cmd/authcrunch` and `cmd/caddy-authenticator` into their corresponding `bin/`
   executables with `-mod=readonly -trimpath`, and print both versions. It injects
   `VERSION` into the authenticator's `main.appVersion` linker variable.
 - Use `make` when the user asks for the default build; it runs `info` and
   `build`.
-- Use `make test` for uncached, race-enabled Go tests and complete reports
+- Use `make test TEST='<selected-test-regex>' TEST_DIR='<affected-package>'`
+  for uncached, race-enabled Go tests and complete reports
   through pinned `go tool tested` and the resource guard. `TEST` is a regex,
   `TEST_DIR` accepts package patterns, and `TEST_TIMEOUT` is a quoted per-package duration (default `60m`).
   `MINIMUM_COVERAGE=1` checks for nonzero coverage; it is not a coverage goal.
   Read [test resource controls](references/test-resources.md) for concurrency,
   memory, wall-time limits, cancellation, live output and resource evidence.
-- Use `make qtest` for the root package (`.`) by default, or set
-  `QUICK_TEST_DIR` and `TEST` for another scope. Reports go to `.coverage/quick`.
+- Use `make qtest TEST='<selected-test-regex>'` for selected root-package tests,
+  or set `QUICK_TEST_DIR` for another package. Reports go to `.coverage/quick`.
+  Without `TEST`, qtest still runs every test in the selected package; it is
+  not an automatic shortcut for focused validation.
 - Use `make run-reports` to rebuild presentations from recorded tested evidence.
   It preserves failure status. `make coverage` is an alias for this operation;
   it does not rerun tests.
@@ -99,8 +128,17 @@ formatting, license, dependency, and cleanup workflows remain out of scope.
   repeated cleanup, and refuses active runs/preparation. It does not clean
   ordinary `.coverage/` or unrelated temporary files. See the
   [cleanup scope](../configuration-oauth-applications/references/oidc-conformance.md#remove-test-output-keep-prerequisites).
-- Use `make ci-check` for sequential version, automation, full Go test/report,
-  and build gates, including under `make -j`.
+- Use `make ci-check` only for an explicitly requested CI/full-gate workflow or
+  as required by an explicitly invoked release workflow. It runs sequential
+  version, automation, full Go test/report and build gates, including under
+  `make -j`; requesting focused reports alone does not call for it.
+- Hosted CI runs `make ci-quality` (version, automation fixtures and build)
+  alongside `make ci-prepare` (guarded discovery/shared compilation without test
+  bodies). Both must pass before parallel `make ci-test-shard CI_SHARD=<name>`
+  jobs start in separate checkouts. A prerequisite failure skips the Go matrix.
+  Read the [parallel CI contract](../testing-and-ci/references/parallel-ci.md)
+  before changing shard selection, caching, failure gates or combined coverage.
+  These are CI entry points, not shortcuts for focused local validation.
 - Use `make version-check` for read-only version validation and
   `make artifact-id` for version/timestamp/commit identity and CI outputs.
   After an explicit VERSION edit, `make version-sync` updates the authenticator's
@@ -112,20 +150,27 @@ formatting, license, dependency, and cleanup workflows remain out of scope.
   `.coverage/` and `bin/` directories.
 
 If documentation mentions `make ctest`, treat it as stale in this repository and
-choose `make test`, `make qtest`, or direct `go test` instead.
+choose filtered `make test`, filtered `make qtest`, or direct `go test` instead.
+
+For a test regular expression passed as a Make command-line variable, double
+literal dollar signs: `make test 'TEST=^TestOne$$|^TestTwo$$'`. Shell quoting
+alone does not stop Make from interpreting `$|` as an automatic variable and
+silently changing the selection. Prefix-only selectors avoid this expansion.
+Verify the report contains every intended test; a successful empty selection
+does not validate a change.
 
 ## Tooling and Dependencies
 
 Read the module's Go minimum and Caddy dependency from `go.mod`; inspect
 `Makefile` separately for the Caddy version used by `devbuild`. CI explicitly
-selects Go `1.26.8` with `GOTOOLCHAIN=local` and Node 24; Python 3.9+ runs
-automation. The default Go suite requires Chrome/Chromium for Caddy browser
-refresh E2E. Set `AUTHCRUNCH_TEST_BROWSER` when autodetection cannot find the
+selects its Go and Node versions in the build workflow, with `GOTOOLCHAIN=local`;
+Python runs automation. The default Go suite requires Chrome/Chromium for Caddy
+browser refresh E2E. Set `AUTHCRUNCH_TEST_BROWSER` when autodetection cannot find the
 executable. Missing browser/Node prerequisites fail the test; no sibling UI
 build or npm dependency installation is needed. See
 [browser validation](../authentication-portal-api/references/browser-refresh.md#validation-in-this-repository).
 
-`go.mod` and `go.sum` pin `github.com/greenpau/tested` v1.1.0 and the release tool
+`go.mod` and `go.sum` pin `github.com/greenpau/tested` and the release tool
 `github.com/greenpau/versioned/cmd/versioned`; use `go tool tested` and
 `go tool versioned`. `make dep` downloads/verifies module
 dependencies and resolves tested. `make install-test-tools` runs its version
@@ -142,6 +187,16 @@ Caddyfile formatting. Use explicit maintenance targets when those changes are
 intended.
 
 ## Development Builds
+
+`cmd/authcrunch` and `make build` include the core security app and HTTP
+integrations. Select every optional backend explicitly in an xcaddy build with
+its own `--with` argument; see the [companion mapping](../coding-directives/references/host-plugins.md#optional-companion-packages).
+The app and its companions should use the same tag or commit. The `plugins/`
+packages are not separate Go modules. Root tests and their companion-enabled
+fixture commands import required companions explicitly; those fixtures do not
+describe default production linkage. Offline SQLite administration remains
+available independently of Caddy module registration.
+
 
 `make devbuild` uses the explicitly permitted `../xcaddy-caddy-security`
 workspace. It removes files there, changes into that directory, and runs
@@ -168,6 +223,12 @@ versioned replacement examples in `CONTRIBUTING.md` and the xcaddy argument in
 updates all dependencies. `make sync` takes its version from the sibling's
 `VERSION`, which may differ from the requested release. Confirm the selected
 module's `Dir` and absence of an unintended `Replace` before validation.
+
+A newly published tag can be available before the module proxy's `@latest`
+response refreshes. Check the requested tag and its resolved module revision
+explicitly; do not fall back to a filesystem replacement or the previous release
+because `@latest` is stale. Record the module checksum and verify the built
+command's dependency identity before calling the upgrade release-ready.
 
 For official OIDC qualification of newer committed work, select its exact
 published commit with `go get github.com/greenpau/go-authcrunch@<commit>`.
@@ -274,10 +335,13 @@ coverage and writes reports; never patch a finished bundle's coverage percentage
 
 ## CI Notes
 
-The reusable `.github/workflows/build.yml` runs `make dep` and `make ci-check`,
-checks source remains unchanged, and uploads the complete `.coverage/` bundle
-after an attempted gate, including failure evidence. Release CI requires this
-same gate. The [testing contract](../testing-and-ci/SKILL.md) owns local
+The reusable `.github/workflows/build.yml` runs repository quality gates before
+starting 44 concurrent Go shards, checks source remains unchanged, and retains
+each shard's evidence, a standalone merged coverage report, and a separate
+`caddy-security_combined_coverage` bundle with the original shard directories.
+Its stable `Tests and coverage` check requires every gate and verifies full
+test selection before merging coverage. Release CI requires this same gate. The
+[testing contract](../testing-and-ci/SKILL.md) owns local
 reproduction; [release ownership](../release-and-versioning/SKILL.md) covers
 artifact identities and tag requirements.
 
@@ -287,7 +351,7 @@ automation. Do not edit CLA signatures or consent files unless the user asks.
 ## Security Dependency Version
 
 Run `bin/authcrunch security version` to print the go-authcrunch module linked
-into the executable, for example `go-authcrunch v1.2.6`. This uses
+into the executable, for example `go-authcrunch <module-version>`. This uses
 `runtime/debug.ReadBuildInfo` and works without a config, server, credentials,
 Go installation or source checkout. Do not substitute the caddy-security
 `VERSION`, a working-directory go.mod, or the authdb package's version banner.
